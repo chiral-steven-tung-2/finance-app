@@ -45,13 +45,66 @@ function normalizeRow(row, format, account, fileKey, index) {
   const id = `${fileKey}::${index}`
   if (format === 'chase-checking') {
     const amount = parseFloat(row['Amount']) || 0
-    return { id, account, date: row['Posting Date'], description: row['Description'], amount, category: null, type: row['Type'] }
+    const date = row['Posting Date']
+    return { id, account, date, postDate: date, description: row['Description'], amount, category: null, type: row['Type'], memo: '' }
   }
   if (format === 'chase-credit') {
     const amount = parseFloat(row['Amount']) || 0
-    return { id, account, date: row['Transaction Date'], description: row['Description'], amount, category: row['Category'] || null, type: row['Type'] }
+    return { id, account, date: row['Transaction Date'], postDate: row['Post Date'] || row['Transaction Date'], description: row['Description'], amount, category: row['Category'] || null, type: row['Type'], memo: row['Memo'] || '' }
   }
   return null
+}
+
+// Directory (under statements/) that holds the produced combined CSV, plus the
+// filename written there. Everything the main app displays comes from here once
+// this file exists; the original statement folders remain as combine inputs.
+const COMBINED_DIR = 'combined-csv-chase'
+const COMBINED_FILE = 'combined.csv'
+
+// Read every CSV under statements/ (optionally only one sub-folder) and return
+// one entry per file with its parsed, normalized transactions.
+function readStatementFiles(onlyDir = null) {
+  const statementsDir = path.resolve(process.cwd(), 'statements')
+  const files = []
+  for (const accountDir of fs.readdirSync(statementsDir)) {
+    const accountPath = path.join(statementsDir, accountDir)
+    if (!fs.statSync(accountPath).isDirectory()) continue
+    if (onlyDir && accountDir !== onlyDir) continue
+
+    const account = accountDir.replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase())
+
+    for (const file of fs.readdirSync(accountPath)) {
+      if (!file.toLowerCase().endsWith('.csv')) continue
+      const content = fs.readFileSync(path.join(accountPath, file), 'utf-8')
+      const rows = parseCSV(content)
+      if (!rows.length) continue
+
+      const format = detectFormat(Object.keys(rows[0]))
+      const fileKey = `${accountDir}/${file}`
+      const transactions = []
+      for (let i = 0; i < rows.length; i++) {
+        const tx = normalizeRow(rows[i], format, account, fileKey, i)
+        if (tx) transactions.push(tx)
+      }
+      files.push({ key: fileKey, account, file, isCombined: accountDir === COMBINED_DIR, count: transactions.length, transactions })
+    }
+  }
+  return files
+}
+
+// Serialize combined rows back to a Chase-credit-format CSV so the result is
+// re-readable (and re-selectable as a combine input).
+function csvField(value) {
+  const s = value == null ? '' : String(value)
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
+}
+function rowsToCombinedCSV(rows) {
+  const header = 'Transaction Date,Post Date,Description,Category,Type,Amount,Memo'
+  const lines = rows.map(r => [
+    r.date, r.postDate || r.date, r.description, r.category || '',
+    r.type || '', Number(r.amount).toFixed(2), r.memo || '',
+  ].map(csvField).join(','))
+  return [header, ...lines].join('\n') + '\n'
 }
 
 function financeAPIPlugin() {
@@ -60,34 +113,11 @@ function financeAPIPlugin() {
     configureServer(server) {
       server.middlewares.use('/api/transactions', (req, res) => {
         try {
-          const statementsDir = path.resolve(process.cwd(), 'statements')
-          const transactions = []
-
-          for (const accountDir of fs.readdirSync(statementsDir)) {
-            const accountPath = path.join(statementsDir, accountDir)
-            if (!fs.statSync(accountPath).isDirectory()) continue
-
-            const account = accountDir
-              .replace(/-/g, ' ')
-              .replace(/\b\w/g, c => c.toUpperCase())
-
-            for (const file of fs.readdirSync(accountPath)) {
-              if (!file.toLowerCase().endsWith('.csv')) continue
-              const filePath = path.join(accountPath, file)
-              const content = fs.readFileSync(filePath, 'utf-8')
-              const rows = parseCSV(content)
-              if (!rows.length) continue
-
-              const headers = Object.keys(rows[0])
-              const format = detectFormat(headers)
-              const fileKey = `${accountDir}/${file}`
-
-              for (let i = 0; i < rows.length; i++) {
-                const tx = normalizeRow(rows[i], format, account, fileKey, i)
-                if (tx) transactions.push(tx)
-              }
-            }
-          }
+          // Once a combined CSV exists, it is the only thing the app displays;
+          // before that, fall back to every original statement file.
+          const combined = readStatementFiles(COMBINED_DIR)
+          const files = combined.length ? combined : readStatementFiles()
+          const transactions = files.flatMap(f => f.transactions)
 
           transactions.sort((a, b) => new Date(b.date) - new Date(a.date))
 
@@ -98,6 +128,48 @@ function financeAPIPlugin() {
           res.statusCode = 500
           res.end(JSON.stringify({ error: err.message }))
         }
+      })
+    },
+  }
+}
+
+// ─── Combine API: list source files, write combined CSV ──
+function combineAPIPlugin() {
+  return {
+    name: 'combine-api',
+    configureServer(server) {
+      // Every CSV under statements/ (originals + any previous combined output),
+      // each with its transactions, so the Combine tab can pick inputs.
+      server.middlewares.use('/api/source-files', (req, res) => {
+        res.setHeader('Content-Type', 'application/json')
+        res.setHeader('Cache-Control', 'no-store')
+        if (req.method !== 'GET') { res.statusCode = 405; res.end(); return }
+        try {
+          res.end(JSON.stringify(readStatementFiles()))
+        } catch (err) {
+          res.statusCode = 500; res.end(JSON.stringify({ error: err.message }))
+        }
+      })
+
+      server.middlewares.use('/api/combined', (req, res) => {
+        res.setHeader('Content-Type', 'application/json')
+        res.setHeader('Cache-Control', 'no-store')
+        if (req.method !== 'POST') { res.statusCode = 405; res.end(); return }
+
+        let body = ''
+        req.on('data', chunk => { body += chunk })
+        req.on('end', () => {
+          try {
+            const parsed = JSON.parse(body)
+            const rows = Array.isArray(parsed.rows) ? parsed.rows : []
+            const dir = path.resolve(process.cwd(), 'statements', COMBINED_DIR)
+            if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
+            fs.writeFileSync(path.join(dir, COMBINED_FILE), rowsToCombinedCSV(rows), 'utf-8')
+            res.end(JSON.stringify({ ok: true, count: rows.length }))
+          } catch (err) {
+            res.statusCode = 400; res.end(JSON.stringify({ error: err.message }))
+          }
+        })
       })
     },
   }
@@ -200,6 +272,59 @@ async function getYahooCrumb() {
   yfCrumb = crumb
   yfCrumbTs = Date.now()
   console.log('[stock-api] refreshed Yahoo Finance crumb')
+}
+
+// ─── Daily history (day-of-week analysis) ─────────────────
+const dailyCache = new Map()
+
+async function fetchDailyHistory(ticker) {
+  const hit = dailyCache.get(ticker)
+  if (hit && Date.now() - hit.ts < CACHE_TTL) return hit.data
+
+  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}?interval=1d&range=5y`
+  const res = await fetch(url, { headers: { 'User-Agent': UA, 'Accept': 'application/json' } })
+  if (!res.ok) throw new Error(`Yahoo Finance HTTP ${res.status}`)
+
+  const json = await res.json()
+  if (json.chart?.error) throw new Error(json.chart.error.description ?? 'error')
+  const result = json.chart?.result?.[0]
+  if (!result) throw new Error(`No daily result for ${ticker}`)
+
+  const timestamps = result.timestamp ?? []
+  const q = result.indicators?.quote?.[0] ?? {}
+  const closes = result.indicators?.adjclose?.[0]?.adjclose ?? q.close ?? []
+
+  const DOW  = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat']
+  const MON  = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']
+  const dowBuckets   = Array.from({ length: 7  }, () => [])
+  const monthBuckets = Array.from({ length: 12 }, () => [])
+
+  let prev = null
+  for (let i = 0; i < timestamps.length; i++) {
+    const c = closes[i]
+    if (c == null || isNaN(c) || c <= 0) { prev = null; continue }
+    if (prev != null) {
+      const chg = (c - prev) / prev
+      const d   = new Date(timestamps[i] * 1000)
+      dowBuckets[d.getUTCDay()].push(chg)
+      monthBuckets[d.getUTCMonth()].push(chg)
+    }
+    prev = c
+  }
+
+  function stats(returns, name) {
+    if (!returns.length) return { name, count: 0, greenPct: null, avgReturn: null }
+    const pos = returns.filter(r => r > 0).length
+    const avg = returns.reduce((a, b) => a + b, 0) / returns.length
+    return { name, count: returns.length, greenPct: (pos / returns.length) * 100, avgReturn: avg * 100 }
+  }
+
+  const data = {
+    dowStats:   [1,2,3,4,5].map(i => stats(dowBuckets[i],   DOW[i])),
+    monthStats: Array.from({ length: 12 }, (_, m) => stats(monthBuckets[m], MON[m])),
+  }
+  dailyCache.set(ticker, { data, ts: Date.now() })
+  return data
 }
 
 // ─── Fundamentals cache ───────────────────────────────────
@@ -356,6 +481,25 @@ function stockAPIPlugin() {
           res.end(JSON.stringify({ error: err.message }))
         }
       })
+
+      server.middlewares.use('/api/stock-history', async (req, res) => {
+        if (req.method !== 'GET') { res.statusCode = 405; res.end(); return }
+        const ticker = req.url.replace(/^\/+/, '').split('?')[0].toUpperCase()
+        if (!ticker || !/^[A-Z0-9.\-]{1,10}$/.test(ticker)) {
+          res.statusCode = 400; res.setHeader('Content-Type', 'application/json')
+          res.end(JSON.stringify({ error: 'Invalid ticker' })); return
+        }
+        try {
+          const data = await fetchDailyHistory(ticker)
+          res.setHeader('Content-Type', 'application/json')
+          res.setHeader('Cache-Control', 'max-age=3600')
+          res.end(JSON.stringify(data))
+        } catch (err) {
+          console.error(`[stock-history] ${ticker}:`, err.message)
+          res.statusCode = 502; res.setHeader('Content-Type', 'application/json')
+          res.end(JSON.stringify({ error: err.message }))
+        }
+      })
     },
   }
 }
@@ -404,5 +548,5 @@ function appDataPlugin() {
 }
 
 export default defineConfig({
-  plugins: [react(), financeAPIPlugin(), stockAPIPlugin(), appDataPlugin()],
+  plugins: [react(), financeAPIPlugin(), stockAPIPlugin(), appDataPlugin(), combineAPIPlugin()],
 })

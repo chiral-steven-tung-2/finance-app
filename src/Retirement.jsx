@@ -17,10 +17,12 @@ function load() {
     return {
       entries: raw.entries ?? [],
       settings: {
-        hsaType:   raw.settings?.hsaType   ?? 'individual',
-        catchUp:   raw.settings?.catchUp   ?? false,
-        hsaLimit:  raw.settings?.hsaLimit  ?? null,
-        k401Limit: raw.settings?.k401Limit ?? null,
+        hsaType:            raw.settings?.hsaType            ?? 'individual',
+        catchUp:            raw.settings?.catchUp            ?? false,
+        hsaLimit:           raw.settings?.hsaLimit           ?? null,
+        k401Limit:          raw.settings?.k401Limit          ?? null,
+        hsaEmployerAnnual:  raw.settings?.hsaEmployerAnnual  ?? 2000,
+        hsaEmployeeLimit:   raw.settings?.hsaEmployeeLimit   ?? 2400,
       },
       espp: {
         ticker:        raw.espp?.ticker        ?? 'MSFT',
@@ -44,7 +46,7 @@ function load() {
   } catch {
     return {
       entries: [],
-      settings: { hsaType: 'individual', catchUp: false, hsaLimit: null, k401Limit: null },
+      settings: { hsaType: 'individual', catchUp: false, hsaLimit: null, k401Limit: null, hsaEmployerAnnual: 2000, hsaEmployeeLimit: 2400 },
       espp: { ticker: 'MSFT', discountPct: 10, contributions: [], purchases: [] },
       brokerage: { holdings: [] },
       rsu: { ticker: 'MSFT', grants: [] },
@@ -148,7 +150,7 @@ export function Retirement() {
     const entry = {
       id: editId, date: editForm.date,
       hsaEmp:   parseFloat(editForm.hsaEmp)   || 0,
-      hsaMatch: parseFloat(editForm.hsaMatch)  || 0,
+      hsaMatch: parseFloat(editForm.hsaMatch) || 0,
       k401Emp:  parseFloat(editForm.k401Emp)   || 0,
       k401Match:parseFloat(editForm.k401Match) || 0,
     }
@@ -167,9 +169,11 @@ export function Retirement() {
   const limits = useMemo(() => {
     const known = KNOWN_LIMITS[year] ?? KNOWN_LIMITS[2025]
     return {
-      hsa:  settings.hsaLimit  ?? (settings.hsaType === 'family' ? known.hsaFam : known.hsaInd),
-      k401: settings.k401Limit ?? (known.k401 + (settings.catchUp ? known.catchUp : 0)),
-      knownYear: year in KNOWN_LIMITS,
+      hsa:          settings.hsaLimit  ?? (settings.hsaType === 'family' ? known.hsaFam : known.hsaInd),
+      hsaEmployee:  settings.hsaEmployeeLimit,
+      hsaEmployer:  settings.hsaEmployerAnnual,
+      k401:         settings.k401Limit ?? (known.k401 + (settings.catchUp ? known.catchUp : 0)),
+      knownYear:    year in KNOWN_LIMITS,
     }
   }, [year, settings])
 
@@ -207,10 +211,12 @@ export function Retirement() {
   const avgK401Emp   = n ? totals.k401Emp   / n : 0
   const avgK401Match = n ? totals.k401Match / n : 0
 
-  // HSA: IRS limit is on combined (employee + employer). Cap the whole projection.
-  const hsaCurrent   = totals.hsaEmp + totals.hsaMatch
-  const hsaProjected = Math.min(hsaCurrent + (avgHsaEmp + avgHsaMatch) * payPeriodsLeft, limits.hsa)
-  const hsaCapped    = hsaProjected >= limits.hsa && payPeriodsLeft > 0
+  // HSA: employee capped at hsaEmployeeLimit; employer projected from actual logged match avg.
+  const hsaCurrent      = totals.hsaEmp + totals.hsaMatch
+  const hsaEmpProjected = Math.min(totals.hsaEmp + avgHsaEmp * payPeriodsLeft, limits.hsaEmployee)
+  const hsaMatchProj    = totals.hsaMatch + avgHsaMatch * payPeriodsLeft
+  const hsaProjected    = hsaEmpProjected + hsaMatchProj
+  const hsaCapped       = hsaEmpProjected >= limits.hsaEmployee && payPeriodsLeft > 0
 
   // 401k: IRS limit is on employee contributions only.
   const k401EmpRemaining      = Math.max(0, limits.k401 - totals.k401Emp)
@@ -233,8 +239,8 @@ export function Retirement() {
     return new Date(iso + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
   }
 
-  const hsaPeriodsToLimit  = perPeriodHsa > 0
-    ? Math.ceil(Math.max(0, limits.hsa - hsaCurrent) / perPeriodHsa) : null
+  const hsaPeriodsToLimit  = avgHsaEmp > 0
+    ? Math.ceil(Math.max(0, limits.hsaEmployee - totals.hsaEmp) / avgHsaEmp) : null
   const k401PeriodsToLimit = avgK401Emp > 0
     ? Math.ceil(Math.max(0, limits.k401 - totals.k401Emp) / avgK401Emp) : null
 
@@ -613,10 +619,16 @@ export function Retirement() {
                 </div>
               </div>
               <div className="rt-settings-field">
-                <label className="rt-settings-lbl">Override HSA Limit {!limits.knownYear && <span className="rt-settings-hint">(unknown year)</span>}</label>
+                <label className="rt-settings-lbl">Your HSA limit / year</label>
                 <input className="rt-settings-inp" type="number" min="0" step="50"
-                  placeholder={`${limits.hsa} (IRS default)`} value={settings.hsaLimit ?? ''}
-                  onChange={e => updateSettings({ hsaLimit: e.target.value ? parseFloat(e.target.value) : null })} />
+                  placeholder="2400" value={settings.hsaEmployeeLimit ?? ''}
+                  onChange={e => updateSettings({ hsaEmployeeLimit: parseFloat(e.target.value) || 2400 })} />
+              </div>
+              <div className="rt-settings-field">
+                <label className="rt-settings-lbl">Employer HSA / year</label>
+                <input className="rt-settings-inp" type="number" min="0" step="50"
+                  placeholder="2000" value={settings.hsaEmployerAnnual ?? ''}
+                  onChange={e => updateSettings({ hsaEmployerAnnual: parseFloat(e.target.value) || 0 })} />
               </div>
               <div className="rt-settings-field">
                 <label className="rt-settings-lbl">Override 401k Limit {!limits.knownYear && <span className="rt-settings-hint">(unknown year)</span>}</label>
@@ -625,7 +637,7 @@ export function Retirement() {
                   onChange={e => updateSettings({ k401Limit: e.target.value ? parseFloat(e.target.value) : null })} />
               </div>
             </div>
-            <div className="rt-settings-note">HSA limit is the IRS total (your contributions + employer combined). 401k limit is employee elective deferral only.</div>
+            <div className="rt-settings-note">Employer HSA is split evenly across 24 pay periods and added automatically. 401k limit is employee elective deferral only.</div>
           </div>
         )}
 
@@ -642,21 +654,21 @@ export function Retirement() {
             </div>
             <div className="rt-card-rows">
               <div className="rt-card-row"><span>Your contributions</span><strong>{fmtCur(totals.hsaEmp)}</strong></div>
-              <div className="rt-card-row"><span>Employer contributions</span><strong>{fmtCur(totals.hsaMatch)}</strong></div>
-              {payPeriodsLeft > 0 && perPeriodHsa > 0 && (
+              <div className="rt-card-row"><span>Employer (auto, {fmtCur(limits.hsaEmployer)}/yr)</span><strong>{fmtCur(totals.hsaMatch)}</strong></div>
+              {payPeriodsLeft > 0 && avgHsaEmp > 0 && (
                 <div className="rt-card-row rt-card-proj">
-                  <span>Projected year-end{hsaCapped ? ' (limit)' : ''}</span>
+                  <span>Projected year-end{hsaCapped ? ' (your limit)' : ''}</span>
                   <strong>{fmtCur(hsaProjected)}</strong>
                 </div>
               )}
               {hsaLimitDate && (
                 <div className="rt-card-row rt-limit-date-row">
-                  <span>Limit reached ~</span>
+                  <span>Your limit reached ~</span>
                   <strong className="rt-limit-date">{hsaLimitDate}</strong>
                 </div>
               )}
             </div>
-            <LimitBar value={totals.hsaEmp + totals.hsaMatch} limit={limits.hsa} label={`IRS limit: ${fmtCur(limits.hsa)}`} />
+            <LimitBar value={totals.hsaEmp} limit={limits.hsaEmployee} label={`Your limit: ${fmtCur(limits.hsaEmployee)}/yr`} />
           </div>
 
           <div className="rt-summary-card rt-k401">
@@ -745,8 +757,9 @@ export function Retirement() {
                     value={form.hsaEmp} onChange={e => setForm(f => ({ ...f, hsaEmp: e.target.value }))} onKeyDown={e => e.key === 'Enter' && addEntry()} />
                 </div>
                 <div className="rt-form-field">
-                  <label className="rt-form-lbl">Employer match</label>
-                  <input className="rt-form-inp rt-inp-money" type="number" min="0" step="0.01" placeholder="0.00"
+                  <label className="rt-form-lbl">Employer contribution</label>
+                  <input className="rt-form-inp rt-inp-money" type="number" min="0" step="0.01"
+                    placeholder={fmtCur(settings.hsaEmployerAnnual / totalPeriods).replace('$', '')}
                     value={form.hsaMatch} onChange={e => setForm(f => ({ ...f, hsaMatch: e.target.value }))} onKeyDown={e => e.key === 'Enter' && addEntry()} />
                 </div>
               </div>
@@ -770,63 +783,80 @@ export function Retirement() {
           </div>
         </div>
 
-        {/* ── Pay period table ── */}
-        {yearEntries.length > 0 ? (
-          <div className="rt-table-wrap">
-            <div className="rt-table-header-row">
-              <span className="rt-table-title">{yearEntries.length} pay periods logged in {year}</span>
-              <span className="rt-table-pace">{`Period ${n} of ${totalPeriods} logged · ${payPeriodsLeft} remaining`}</span>
-            </div>
-            <div className="rt-table-scroll">
-              <table className="rt-table">
-                <thead>
-                  <tr>
-                    <th>Pay Date</th>
-                    <th className="rt-col-hsa">HSA (you)</th><th className="rt-col-hsa">HSA Match</th>
-                    <th className="rt-col-k401">401k (you)</th><th className="rt-col-k401">401k Match</th>
-                    <th className="rt-col-total">Total</th><th className="rt-col-actions"></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {[...yearEntries].reverse().map(e => {
-                    const isEditing = editId === e.id
-                    const rowTotal = e.hsaEmp + e.hsaMatch + e.k401Emp + e.k401Match
-                    return (
-                      <tr key={e.id} className={isEditing ? 'rt-row-editing' : ''}>
-                        {isEditing ? (
-                          <>
-                            <td><input className="rt-edit-inp" type="date" value={editForm.date} onChange={ev => setEditForm(f => ({ ...f, date: ev.target.value }))} /></td>
-                            <td><input className="rt-edit-inp rt-edit-money" type="number" min="0" step="0.01" value={editForm.hsaEmp}    onChange={ev => setEditForm(f => ({ ...f, hsaEmp:   ev.target.value }))} /></td>
-                            <td><input className="rt-edit-inp rt-edit-money" type="number" min="0" step="0.01" value={editForm.hsaMatch}   onChange={ev => setEditForm(f => ({ ...f, hsaMatch:  ev.target.value }))} /></td>
-                            <td><input className="rt-edit-inp rt-edit-money" type="number" min="0" step="0.01" value={editForm.k401Emp}    onChange={ev => setEditForm(f => ({ ...f, k401Emp:  ev.target.value }))} /></td>
-                            <td><input className="rt-edit-inp rt-edit-money" type="number" min="0" step="0.01" value={editForm.k401Match}  onChange={ev => setEditForm(f => ({ ...f, k401Match: ev.target.value }))} /></td>
-                            <td className="rt-col-total">—</td>
-                            <td className="rt-col-actions">
-                              <button className="rt-action-save" onClick={saveEdit} title="Save">✓</button>
-                              <button className="rt-action-cancel" onClick={() => { setEditId(null); setEditForm(null) }} title="Cancel">✕</button>
-                            </td>
-                          </>
-                        ) : (
-                          <>
-                            <td className="rt-date-cell">{fmtDate(e.date)}</td>
-                            <td className="rt-col-hsa rt-amt">{e.hsaEmp   > 0 ? fmtCur(e.hsaEmp)   : '—'}</td>
-                            <td className="rt-col-hsa rt-amt rt-match">{e.hsaMatch  > 0 ? fmtCur(e.hsaMatch)  : '—'}</td>
-                            <td className="rt-col-k401 rt-amt">{e.k401Emp  > 0 ? fmtCur(e.k401Emp)  : '—'}</td>
-                            <td className="rt-col-k401 rt-amt rt-match">{e.k401Match > 0 ? fmtCur(e.k401Match) : '—'}</td>
-                            <td className="rt-col-total rt-amt rt-total-amt">{fmtCur(rowTotal)}</td>
-                            <td className="rt-col-actions">
-                              <button className="rt-action-edit" onClick={() => startEdit(e)} title="Edit">✎</button>
-                              <button className="rt-action-del"  onClick={() => removeEntry(e.id)} title="Delete">✕</button>
-                            </td>
-                          </>
-                        )}
-                      </tr>
-                    )
-                  })}
-                </tbody>
+        {/* ── Combined pay schedule + logged entries ── */}
+        <div className="rt-table-wrap">
+          <div className="rt-table-header-row">
+            <span className="rt-table-title">Pay Schedule — {year}</span>
+            <span className="rt-table-pace">{n} of {totalPeriods} logged · {payPeriodsLeft} remaining</span>
+          </div>
+          <div className="rt-table-scroll">
+            <table className="rt-table">
+              <thead>
+                <tr>
+                  <th className="rt-sch-num">#</th>
+                  <th>Pay Date</th>
+                  <th className="rt-col-hsa">HSA (you)</th>
+                  <th className="rt-col-hsa">HSA Match</th>
+                  <th className="rt-col-k401">401k (you)</th>
+                  <th className="rt-col-k401">401k Match</th>
+                  <th className="rt-col-total">Total</th>
+                  <th className="rt-col-actions"></th>
+                </tr>
+              </thead>
+              <tbody>
+                {paySchedule.map((d, i) => {
+                  const e = yearEntries.find(e => e.date === d)
+                  const isEditing = e && editId === e.id
+                  const isPast = d < todayISO()
+                  const rowCls = isEditing ? 'rt-row-editing' : e ? '' : isPast ? 'rt-sch-missed' : 'rt-sch-future'
+                  return (
+                    <tr key={d} className={rowCls}>
+                      <td className="rt-sch-num rt-amt">{i + 1}</td>
+                      {isEditing ? (
+                        <>
+                          <td><input className="rt-edit-inp" type="date" value={editForm.date} onChange={ev => setEditForm(f => ({ ...f, date: ev.target.value }))} /></td>
+                          <td><input className="rt-edit-inp rt-edit-money" type="number" min="0" step="0.01" value={editForm.hsaEmp}   onChange={ev => setEditForm(f => ({ ...f, hsaEmp:   ev.target.value }))} /></td>
+                          <td><input className="rt-edit-inp rt-edit-money" type="number" min="0" step="0.01" value={editForm.hsaMatch} onChange={ev => setEditForm(f => ({ ...f, hsaMatch: ev.target.value }))} /></td>
+                          <td><input className="rt-edit-inp rt-edit-money" type="number" min="0" step="0.01" value={editForm.k401Emp}   onChange={ev => setEditForm(f => ({ ...f, k401Emp:  ev.target.value }))} /></td>
+                          <td><input className="rt-edit-inp rt-edit-money" type="number" min="0" step="0.01" value={editForm.k401Match} onChange={ev => setEditForm(f => ({ ...f, k401Match: ev.target.value }))} /></td>
+                          <td className="rt-col-total">—</td>
+                          <td className="rt-col-actions">
+                            <button className="rt-action-save"   onClick={saveEdit} title="Save">✓</button>
+                            <button className="rt-action-cancel" onClick={() => { setEditId(null); setEditForm(null) }} title="Cancel">✕</button>
+                          </td>
+                        </>
+                      ) : e ? (
+                        <>
+                          <td className="rt-date-cell">{fmtDate(e.date)}</td>
+                          <td className="rt-col-hsa rt-amt">{e.hsaEmp   > 0 ? fmtCur(e.hsaEmp)   : '—'}</td>
+                          <td className="rt-col-hsa rt-amt rt-match">{e.hsaMatch  > 0 ? fmtCur(e.hsaMatch)  : '—'}</td>
+                          <td className="rt-col-k401 rt-amt">{e.k401Emp  > 0 ? fmtCur(e.k401Emp)  : '—'}</td>
+                          <td className="rt-col-k401 rt-amt rt-match">{e.k401Match > 0 ? fmtCur(e.k401Match) : '—'}</td>
+                          <td className="rt-col-total rt-amt rt-total-amt">{fmtCur(e.hsaEmp + e.hsaMatch + e.k401Emp + e.k401Match)}</td>
+                          <td className="rt-col-actions">
+                            <button className="rt-action-edit" onClick={() => startEdit(e)} title="Edit">✎</button>
+                            <button className="rt-action-del"  onClick={() => removeEntry(e.id)} title="Delete">✕</button>
+                          </td>
+                        </>
+                      ) : (
+                        <>
+                          <td className="rt-date-cell" style={{ opacity: 0.4 }}>{fmtDate(d)}</td>
+                          <td className="rt-col-hsa rt-amt" style={{ opacity: 0.25 }}>—</td>
+                          <td className="rt-col-hsa rt-amt" style={{ opacity: 0.25 }}>—</td>
+                          <td className="rt-col-k401 rt-amt" style={{ opacity: 0.25 }}>—</td>
+                          <td className="rt-col-k401 rt-amt" style={{ opacity: 0.25 }}>—</td>
+                          <td className="rt-col-total rt-amt" style={{ opacity: 0.25 }}>—</td>
+                          <td className="rt-col-actions"></td>
+                        </>
+                      )}
+                    </tr>
+                  )
+                })}
+              </tbody>
+              {n > 0 && (
                 <tfoot>
                   <tr className="rt-tfoot-row">
-                    <td>YTD Total</td>
+                    <td colSpan={2}>YTD Total</td>
                     <td className="rt-col-hsa rt-amt">{fmtCur(totals.hsaEmp)}</td>
                     <td className="rt-col-hsa rt-amt rt-match">{fmtCur(totals.hsaMatch)}</td>
                     <td className="rt-col-k401 rt-amt">{fmtCur(totals.k401Emp)}</td>
@@ -835,16 +865,10 @@ export function Retirement() {
                     <td></td>
                   </tr>
                 </tfoot>
-              </table>
-            </div>
+              )}
+            </table>
           </div>
-        ) : (
-          <div className="rt-empty">
-            <div className="rt-empty-icon">💰</div>
-            <div className="rt-empty-title">No entries yet for {year}</div>
-            <div className="rt-empty-sub">Use the form above to log your first pay period.</div>
-          </div>
-        )}
+        </div>
       </>}
 
       {/* ════ ESPP tab ══════════════════════════════════════════════════════════ */}

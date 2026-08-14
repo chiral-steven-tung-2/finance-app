@@ -2,6 +2,14 @@ import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
 } from 'recharts'
+import {
+  BarChart3, Blend, CircleDollarSign, GitBranch, Landmark, LayoutDashboard,
+  Moon, PiggyBank, ReceiptText, RefreshCw, Search, Sun, TrendingUp, WalletCards,
+} from 'lucide-react'
+import { Button } from './components/ui/button'
+import { Card, CardContent, CardHeader, CardTitle } from './components/ui/card'
+import { Input } from './components/ui/input'
+import { Tabs, TabsList, TabsTrigger } from './components/ui/tabs'
 import { Budget } from './Budget'
 import { NetWorth } from './NetWorth'
 import { Scenarios } from './Scenarios'
@@ -9,6 +17,7 @@ import { InsightPanel } from './InsightPanel'
 import { Merchants } from './Merchants'
 import { Stocks } from './Stocks'
 import { Retirement } from './Retirement'
+import { Combine } from './Combine'
 import { loadFromServer, onSyncStatus, getSyncStatus } from './dataPersistence'
 import './App.css'
 
@@ -401,77 +410,80 @@ function App() {
       {/* ── Header ───────────────────────────────────────── */}
       <header className="app-header">
         <div className="app-header-top">
-          <h1>Finance</h1>
+          <div className="app-brand">
+            <span className="app-brand-mark"><Landmark size={18} /></span>
+            <div><h1>Finance</h1><span>Personal command center</span></div>
+          </div>
           <div className="header-right">
-            <nav className="main-nav">
-              <button className={`main-tab ${tab === 'overview' ? 'active' : ''}`} onClick={() => setTab('overview')}>Overview</button>
-              <button className={`main-tab ${tab === 'budget'   ? 'active' : ''}`} onClick={() => setTab('budget')}>Budget</button>
-              <button className={`main-tab ${tab === 'networth'  ? 'active' : ''}`} onClick={() => setTab('networth')}>Net Worth</button>
-              <button className={`main-tab ${tab === 'merchants' ? 'active' : ''}`} onClick={() => setTab('merchants')}>Merchants</button>
-              <button className={`main-tab ${tab === 'scenarios' ? 'active' : ''}`} onClick={() => setTab('scenarios')}>Scenarios</button>
-              <button className={`main-tab ${tab === 'stocks'     ? 'active' : ''}`} onClick={() => setTab('stocks')}>Stocks</button>
-              <button className={`main-tab ${tab === 'retirement' ? 'active' : ''}`} onClick={() => setTab('retirement')}>Retirement</button>
-            </nav>
-            <button
+            <Button
+              variant="outline"
+              size="icon"
               className={`refresh-btn${loading ? ' spinning' : ''}`}
               onClick={() => setRefreshKey(k => k + 1)}
               title="Reload transaction data"
+              aria-label="Reload transaction data"
               disabled={loading}
             >
-              ↺
-            </button>
+              <RefreshCw size={16} />
+            </Button>
             {syncStatus !== 'idle' && (
               <span className={`sync-status sync-${syncStatus}`}>
                 {syncStatus === 'saving' ? '⏳ Saving…' : syncStatus === 'saved' ? '✓ Saved' : '⚠ Save failed'}
               </span>
             )}
-            <button
+            <Button
+              variant="outline"
+              size="icon"
               className="theme-toggle"
               onClick={() => setTheme(t => t === 'dark' ? 'light' : 'dark')}
               title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+              aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
             >
-              {theme === 'dark' ? '☀' : '☾'}
-            </button>
+              {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
+            </Button>
           </div>
         </div>
-
+        <Tabs value={tab} onValueChange={setTab} className="main-nav-scroll">
+          <TabsList className="main-nav">
+            {[
+              ['overview', 'Overview', LayoutDashboard], ['combine', 'Combine', Blend], ['budget', 'Budget', WalletCards],
+              ['networth', 'Net Worth', CircleDollarSign], ['merchants', 'Merchants', ReceiptText],
+              ['scenarios', 'Scenarios', GitBranch], ['stocks', 'Stocks', TrendingUp], ['retirement', 'Retirement', PiggyBank],
+            ].map(([value, label, Icon]) => <TabsTrigger key={value} value={value} className="main-tab"><Icon size={16} />{label}</TabsTrigger>)}
+          </TabsList>
+        </Tabs>
+        <div className="sidebar-meta"><BarChart3 size={15} /><span>Private financial workspace</span></div>
       </header>
 
+      <main className="app-content">
       {/* ── Overview tab ─────────────────────────────────── */}
       {tab === 'overview' && <>
         <div className="summary-cards">
-          <div className="card earnings">
-            <div className="card-label">Earnings</div>
-            <div className="card-amount">+{fmt(earnings)}</div>
-          </div>
-          <div className="card spending">
-            <div className="card-label">Spending</div>
-            <div className="card-amount">-{fmt(Math.abs(spending))}</div>
-          </div>
-          <div className={`card net ${net >= 0 ? 'positive' : 'negative'}`}>
-            <div className="card-label">Net</div>
-            <div className="card-amount">{signedFmt(net)}</div>
-          </div>
+          <Card className="card earnings"><CardHeader><CardTitle className="card-label">Earnings</CardTitle></CardHeader><CardContent className="card-amount">+{fmt(earnings)}</CardContent></Card>
+          <Card className="card spending"><CardHeader><CardTitle className="card-label">Spending</CardTitle></CardHeader><CardContent className="card-amount">-{fmt(Math.abs(spending))}</CardContent></Card>
+          <Card className={`card net ${net >= 0 ? 'positive' : 'negative'}`}><CardHeader><CardTitle className="card-label">Net cash flow</CardTitle></CardHeader><CardContent className="card-amount">{signedFmt(net)}</CardContent></Card>
         </div>
         <div className="controls">
-          <div className="account-tabs">
+          <Tabs value={activeAccount} onValueChange={setActiveAccount} className="account-tabs-scroll">
+            <TabsList className="account-tabs">
             {accounts.map(a => (
-              <button
+              <TabsTrigger
                 key={a}
-                className={`tab ${activeAccount === a ? 'active' : ''}`}
-                onClick={() => setActiveAccount(a)}
+                value={a}
+                className="tab"
               >
                 {a}
-              </button>
+              </TabsTrigger>
             ))}
-          </div>
-          <input
+            </TabsList>
+          </Tabs>
+          <div className="search-field"><Search size={15} aria-hidden="true" /><Input
             className="search-input"
             type="search"
             placeholder="Search description or category…"
             value={search}
             onChange={e => setSearch(e.target.value)}
-          />
+          /></div>
         </div>
 
         <div className="cat-filter">
@@ -685,12 +697,13 @@ function App() {
 
       {/* ── Budget tab ───────────────────────────────────── */}
       {tab === 'budget'   && <Budget txs={budgetTxs} />}
+      {tab === 'combine'  && <Combine onSaved={() => setRefreshKey(k => k + 1)} />}
       {tab === 'networth'  && <NetWorth />}
       {tab === 'merchants'  && <Merchants allActiveTxs={allActiveTxs} />}
       {tab === 'scenarios' && <Scenarios allActiveTxs={allActiveTxs} stocksData={stocksData} />}
       {tab === 'stocks'     && <Stocks />}
       {tab === 'retirement' && <Retirement />}
-
+      </main>
     </div>
   )
 }

@@ -194,15 +194,84 @@ function PriceChart({ prices, ticker }) {
   )
 }
 
+// ── Historical pattern analyzer ───────────────────────────────────────────────
+
+function HistBar({ pct, positive, scale }) {
+  const h = scale > 0 ? Math.round((Math.abs(pct) / scale) * 72) : 0
+  return (
+    <div className="sk-hist-bar-wrap">
+      {positive
+        ? <div className="sk-hist-bar sk-hist-green" style={{ height: h }} />
+        : <div className="sk-hist-bar sk-hist-red"   style={{ height: h }} />}
+    </div>
+  )
+}
+
+function HistoricalAnalyzer({ dowStats, prices }) {
+  // Month stats from existing monthly prices (up to 10 years)
+  const monthStats = (() => {
+    const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']
+    const buckets = Array.from({ length: 12 }, () => [])
+    for (let i = 1; i < prices.length; i++) {
+      const m = parseInt(prices[i].date.slice(5, 7)) - 1
+      buckets[m].push(prices[i].price / prices[i - 1].price - 1)
+    }
+    return MONTHS.map((name, m) => {
+      const r = buckets[m]
+      if (!r.length) return { name, count: 0, greenPct: null, avgReturn: null }
+      const pos = r.filter(x => x > 0).length
+      const avg = r.reduce((a, b) => a + b, 0) / r.length
+      return { name, count: r.length, greenPct: (pos / r.length) * 100, avgReturn: avg * 100 }
+    })
+  })()
+
+  const dowScale   = Math.max(...dowStats.map(d => Math.abs(d.avgReturn || 0)), 0.01)
+  const monthScale = Math.max(...monthStats.map(m => Math.abs(m.avgReturn || 0)), 0.01)
+
+  return (
+    <div className="sk-hist-root">
+      <div className="sk-section-label">Day of Week  <span className="sk-hist-note">(5 years of daily data)</span></div>
+      <div className="sk-hist-cols sk-hist-5">
+        {dowStats.map(d => (
+          <div key={d.name} className="sk-hist-col">
+            <HistBar pct={d.avgReturn ?? 0} positive={(d.avgReturn ?? 0) >= 0} scale={dowScale} />
+            <div className={`sk-hist-avg ${(d.avgReturn ?? 0) >= 0 ? 'up' : 'down'}`}>
+              {d.avgReturn != null ? ((d.avgReturn >= 0 ? '+' : '') + d.avgReturn.toFixed(2) + '%') : '—'}
+            </div>
+            <div className="sk-hist-label">{d.name}</div>
+            <div className="sk-hist-green-pct">{d.greenPct != null ? d.greenPct.toFixed(0) + '% ↑' : '—'}</div>
+            <div className="sk-hist-count">{d.count} days</div>
+          </div>
+        ))}
+      </div>
+
+      <div className="sk-section-label" style={{ marginTop: 24 }}>Monthly Seasonality  <span className="sk-hist-note">({monthStats[0]?.count ?? 0}+ years of data)</span></div>
+      <div className="sk-hist-cols sk-hist-12">
+        {monthStats.map(m => (
+          <div key={m.name} className="sk-hist-col">
+            <HistBar pct={m.avgReturn ?? 0} positive={(m.avgReturn ?? 0) >= 0} scale={monthScale} />
+            <div className={`sk-hist-avg ${(m.avgReturn ?? 0) >= 0 ? 'up' : 'down'}`}>
+              {m.avgReturn != null ? ((m.avgReturn >= 0 ? '+' : '') + m.avgReturn.toFixed(1) + '%') : '—'}
+            </div>
+            <div className="sk-hist-label">{m.name}</div>
+            <div className="sk-hist-green-pct">{m.greenPct != null ? m.greenPct.toFixed(0) + '% ↑' : '—'}</div>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 // ── Main Stocks component ──────────────────────────────────────────────────────
 
 const POPULAR = ['AAPL','MSFT','NVDA','AMZN','GOOG','META','TSLA','JPM','BRK-B','VOO','QQQ','SPY']
 
 export function Stocks() {
-  const [query,   setQuery]   = useState('')
-  const [loading, setLoading] = useState(false)
-  const [error,   setError]   = useState(null)
-  const [data,    setData]    = useState(null)
+  const [query,       setQuery]       = useState('')
+  const [loading,     setLoading]     = useState(false)
+  const [error,       setError]       = useState(null)
+  const [data,        setData]        = useState(null)
+  const [historyData, setHistoryData] = useState(null)
 
   const search = useCallback(async (ticker) => {
     const t = (ticker ?? query).trim().toUpperCase()
@@ -210,14 +279,18 @@ export function Stocks() {
     setLoading(true)
     setError(null)
     setData(null)
+    setHistoryData(null)
     try {
-      const [quote, chart] = await Promise.all([
+      const [quote, chart, hist] = await Promise.all([
         fetch(`/api/stock-quote/${t}`).then(r => r.json()),
         fetch(`/api/stock/${t}`).then(r => r.json()),
+        fetch(`/api/stock-history/${t}`).then(r => r.json()).catch(() => null),
       ])
       if (quote.error) throw new Error(quote.error)
       if (chart.error) throw new Error(chart.error)
-      setData({ ...quote, prices: chart.prices ?? [], cagr1y: chart.cagr1y, cagr5y: chart.cagr5y, cagr10y: chart.cagr10y })
+      const prices = chart.prices ?? []
+      setData({ ...quote, prices, cagr1y: chart.cagr1y, cagr5y: chart.cagr5y, cagr10y: chart.cagr10y })
+      if (hist && hist.dowStats) setHistoryData({ ...hist, prices })
     } catch (e) {
       setError(e.message)
     } finally {
@@ -537,6 +610,11 @@ export function Stocks() {
                 {' '}This is not financial advice. Always do your own research.
               </div>
             </div>
+          )}
+
+          {/* ── Historical analyzer ── */}
+          {historyData && (
+            <HistoricalAnalyzer dowStats={historyData.dowStats} prices={historyData.prices} />
           )}
         </>
       )}
