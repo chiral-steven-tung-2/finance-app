@@ -1,9 +1,9 @@
 import { useState, useMemo } from 'react'
 import {
-  AreaChart, Area,
-  XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
+  XAxis, YAxis, CartesianGrid, Tooltip,
 } from 'recharts'
 import { InsightPanel } from './InsightPanel'
+import { ChartView } from './ChartView'
 
 const RT_KEY      = 'finance-retirement-v1'
 const YEAR_OPTIONS = [5, 10, 20, 30]
@@ -235,8 +235,9 @@ export function NetWorth() {
       <div className="nw-section">
         <div className="nw-section-title">Net Worth Projection</div>
         <div className="nw-chart-card">
-          <ResponsiveContainer width="100%" height={280}>
-            <AreaChart data={projData} margin={{ top: 8, right: 16, left: 0, bottom: 0 }}>
+          <ChartView label="Net Worth Projection" defaultView="area" height={280}
+            data={projData} margin={{ top: 8, right: 16, left: 0, bottom: 0 }}
+            series={[{ dataKey: 'total', name: 'Net Worth', color: '#818cf8', fill: 'url(#nwGrad)', fillOpacity: 1 }]}>
               <defs>
                 <linearGradient id="nwGrad" x1="0" y1="0" x2="0" y2="1">
                   <stop offset="5%"  stopColor="#818cf8" stopOpacity={0.6} />
@@ -249,10 +250,7 @@ export function NetWorth() {
               <Tooltip {...CHART_STYLE}
                 formatter={v => [fmt(v), 'Net Worth']}
                 labelFormatter={v => `Year ${v}`} />
-              <Area type="monotone" dataKey="total" name="Net Worth"
-                stroke="#818cf8" fill="url(#nwGrad)" strokeWidth={2} />
-            </AreaChart>
-          </ResponsiveContainer>
+          </ChartView>
 
           {milestones.length > 0 && (
             <div className="nw-milestones">

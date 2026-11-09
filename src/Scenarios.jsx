@@ -1,9 +1,10 @@
 import { useState, useMemo, useEffect } from 'react'
 import {
-  LineChart, Line, XAxis, YAxis, CartesianGrid,
-  Tooltip, Legend, ResponsiveContainer, ReferenceLine,
+  XAxis, YAxis, CartesianGrid,
+  Tooltip, Legend, ReferenceLine,
 } from 'recharts'
 import { InsightPanel } from './InsightPanel'
+import { ChartView } from './ChartView'
 
 // ─── Constants ────────────────────────────────────────────
 const TICKERS = [
@@ -678,8 +679,12 @@ export function Scenarios({ allActiveTxs, stocksData }) {
                     Net Worth: Baseline vs
                     <span className="sc-chart-scenario-name"> {activeScenario.name}</span>
                   </div>
-                  <ResponsiveContainer width="100%" height={280}>
-                    <LineChart data={chartData} margin={{ top: 8, right: 16, left: 0, bottom: 0 }}>
+                  <ChartView label="Scenario Comparison" height={280}
+                    data={chartData} margin={{ top: 8, right: 16, left: 0, bottom: 0 }}
+                    series={[
+                      { dataKey: 'Baseline', color: '#6b7280', strokeDasharray: '6 4' },
+                      { dataKey: 'Scenario', color: '#818cf8', strokeWidth: 2.5, connectNulls: true },
+                    ]}>
                       <CartesianGrid strokeDasharray="3 3" stroke={GRID} vertical={false} />
                       <XAxis dataKey="year" tick={AX} tickLine={false} axisLine={false}
                         tickFormatter={v => `${v}y`} />
@@ -693,12 +698,7 @@ export function Scenarios({ allActiveTxs, stocksData }) {
                         <ReferenceLine key={y} x={y} stroke="rgba(129,140,248,0.25)"
                           strokeDasharray="4 3" />
                       ))}
-                      <Line type="monotone" dataKey="Baseline" stroke="#6b7280"
-                        strokeWidth={2} strokeDasharray="6 4" dot={false} />
-                      <Line type="monotone" dataKey="Scenario" stroke="#818cf8"
-                        strokeWidth={2.5} dot={false} connectNulls />
-                    </LineChart>
-                  </ResponsiveContainer>
+                  </ChartView>
                 </div>
 
                 {/* Impact table */}

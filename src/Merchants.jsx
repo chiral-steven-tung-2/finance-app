@@ -1,5 +1,6 @@
 import { useState, useMemo } from 'react'
-import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine } from 'recharts'
+import { XAxis, YAxis, CartesianGrid, Tooltip, ReferenceLine } from 'recharts'
+import { ChartView } from './ChartView'
 
 const STORAGE_KEY = 'finance-aggregates-v1'
 
@@ -319,8 +320,9 @@ export function Merchants({ allActiveTxs }) {
                       {chartData.length > 1 && (
                         <div className="merch-chart-wrap">
                           <div className="merch-chart-title">Monthly Net Flow</div>
-                          <ResponsiveContainer width="100%" height={150}>
-                            <BarChart data={chartData} margin={{ top: 4, right: 12, left: 0, bottom: 0 }}>
+                          <ChartView label={`${item.label} Monthly Net Flow`} defaultView="bar" height={150}
+                            data={chartData} margin={{ top: 4, right: 12, left: 0, bottom: 0 }}
+                            series={[{ dataKey: 'amount', color: '#818cf8' }]}>
                               <CartesianGrid strokeDasharray="3 3" stroke={GRID} />
                               <XAxis dataKey="month" tick={AX} />
                               <YAxis tick={AX} tickFormatter={v => `$${Math.abs(v)}`} width={46} />
@@ -332,9 +334,7 @@ export function Merchants({ allActiveTxs }) {
                                 }}
                               />
                               <ReferenceLine y={0} stroke="rgba(128,128,128,0.3)" />
-                              <Bar dataKey="amount" fill="#818cf8" radius={[4, 4, 0, 0]} />
-                            </BarChart>
-                          </ResponsiveContainer>
+                          </ChartView>
                         </div>
                       )}
 

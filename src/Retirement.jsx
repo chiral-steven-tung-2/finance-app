@@ -1,7 +1,8 @@
 import { useState, useMemo, useEffect } from 'react'
 import {
-  AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer, Legend,
+  XAxis, YAxis, Tooltip, Legend,
 } from 'recharts'
+import { ChartView } from './ChartView'
 
 const STORAGE_KEY = 'finance-retirement-v1'
 
@@ -32,6 +33,7 @@ function load() {
       },
       brokerage: {
         holdings: raw.brokerage?.holdings ?? [],
+        cash: Math.max(0, Number(raw.brokerage?.cash) || 0),
       },
       rsu: {
         ticker: raw.rsu?.ticker ?? 'MSFT',
@@ -42,15 +44,24 @@ function load() {
         rate:            raw.hysa?.rate            ?? '4.5',
         transactions:    raw.hysa?.transactions    ?? [],
       },
+      projection: {
+        years:           raw.projection?.years           ?? 10,
+        hsaAnnual:       raw.projection?.hsaAnnual       ?? 0,
+        k401Annual:      raw.projection?.k401Annual      ?? 0,
+        esppAnnual:      raw.projection?.esppAnnual      ?? 0,
+        brokerageAnnual: raw.projection?.brokerageAnnual ?? 0,
+        hysaAnnual:      raw.projection?.hysaAnnual      ?? 0,
+      },
     }
   } catch {
     return {
       entries: [],
       settings: { hsaType: 'individual', catchUp: false, hsaLimit: null, k401Limit: null, hsaEmployerAnnual: 2000, hsaEmployeeLimit: 2400 },
       espp: { ticker: 'MSFT', discountPct: 10, contributions: [], purchases: [] },
-      brokerage: { holdings: [] },
+      brokerage: { holdings: [], cash: 0 },
       rsu: { ticker: 'MSFT', grants: [] },
       hysa: { startingBalance: 0, rate: '4.5', transactions: [] },
+      projection: { years: 10, hsaAnnual: 0, k401Annual: 0, esppAnnual: 0, brokerageAnnual: 0, hysaAnnual: 0 },
     }
   }
 }
@@ -101,7 +112,7 @@ function SectionDivider({ icon, title, sub }) {
 // ── Main component ─────────────────────────────────────────────────────────────
 export function Retirement() {
   const [state, setState] = useState(load)
-  const { entries, settings, espp, brokerage, rsu, hysa } = state
+  const { entries, settings, espp, brokerage, rsu, hysa, projection } = state
 
   const currentYear = new Date().getFullYear()
   const yearsWithData = useMemo(() => {
@@ -395,6 +406,7 @@ export function Retirement() {
 
   const esppPrice = prices[espp.ticker]?.price ?? null
   const esppValue = esppPrice != null ? esppDerived.totalShares * esppPrice : null
+  const esppNetWorth = (esppValue ?? 0) + esppDerived.currentQTotal
 
   const brkHoldingsWithValues = brokerage.holdings.map(h => {
     const pd = prices[h.ticker]
@@ -402,7 +414,9 @@ export function Retirement() {
     const value = price != null ? h.shares * price : null
     return { ...h, price, value, priceState: pd?.state ?? 'idle', priceName: pd?.name }
   })
-  const brkTotal = brkHoldingsWithValues.reduce((s, h) => s + (h.value ?? 0), 0)
+  const brkCash = Math.max(0, Number(brokerage.cash) || 0)
+  const brkInvestedTotal = brkHoldingsWithValues.reduce((s, h) => s + (h.value ?? 0), 0)
+  const brkTotal = brkInvestedTotal + brkCash
 
   // ── RSU logic ─────────────────────────────────────────────────────────────────
   function updateRsu(patch) {
@@ -481,7 +495,14 @@ export function Retirement() {
   // Pre-defined vest dates for quick-select (user's MSFT schedule)
   const rsuQuickDates = ['2026-12-15', '2027-12-15', '2028-12-15', '2029-12-15']
 
-  const totalNetWorth = hysaBalance + allTimeTotals.hsa + allTimeTotals.k401 + (esppValue ?? 0) + brkTotal
+  const totalNetWorth = hysaBalance + allTimeTotals.hsa + allTimeTotals.k401 + esppNetWorth + brkTotal
+  const annualProjectedContributions = projection.hsaAnnual + projection.k401Annual + projection.esppAnnual + projection.brokerageAnnual + projection.hysaAnnual
+  const projectedContributionNetWorth = totalNetWorth + annualProjectedContributions * projection.years
+
+  function updateProjection(field, value) {
+    const next = { ...state, projection: { ...projection, [field]: Math.max(0, Number(value) || 0) } }
+    setState(next); save(next)
+  }
 
   // ── Render ───────────────────────────────────────────────────────────────────
   return (
@@ -524,7 +545,7 @@ export function Retirement() {
             <div className="rt-nw-card-icon">📈</div>
             <div className="rt-nw-card-label">ESPP ({espp.ticker})</div>
             <div className="rt-nw-card-value">
-              {esppValue != null ? fmtCur(esppValue)
+              {esppValue != null || esppDerived.currentQTotal > 0 ? fmtCur(esppNetWorth)
                 : prices[espp.ticker]?.state === 'loading' ? <span className="muted">…</span>
                 : '—'}
             </div>
@@ -532,6 +553,7 @@ export function Retirement() {
               {esppDerived.totalShares > 0
                 ? `${esppDerived.totalShares.toFixed(2)} shares`
                 : 'no shares'}
+              {esppDerived.currentQTotal > 0 && ` · ${fmtCur(esppDerived.currentQTotal)} withheld`}
               {esppValue == null && esppDerived.totalShares > 0 && prices[espp.ticker]?.state === 'error' && ' · price unavail.'}
             </div>
           </div>
@@ -540,8 +562,8 @@ export function Retirement() {
             <div className="rt-nw-card-label">Brokerage</div>
             <div className="rt-nw-card-value">{brkTotal > 0 ? fmtCur(brkTotal) : '—'}</div>
             <div className="rt-nw-card-sub">
-              {brokerage.holdings.length > 0
-                ? `${brokerage.holdings.length} position${brokerage.holdings.length !== 1 ? 's' : ''}`
+              {brokerage.holdings.length > 0 || brkCash > 0
+                ? `${brokerage.holdings.length} position${brokerage.holdings.length !== 1 ? 's' : ''}${brkCash > 0 ? ` · ${fmtCur(brkCash)} cash` : ''}`
                 : 'no positions'}
             </div>
           </div>
@@ -561,6 +583,37 @@ export function Retirement() {
                   ? `${totalUnvestedShares.toLocaleString()} unvested shares`
                   : 'no grants yet'}
             </div>
+          </div>
+        </div>
+        <div className="rt-projection">
+          <div className="rt-projection-header">
+            <div>
+              <div className="rt-projection-title">Contribution-only projection</div>
+              <div className="rt-projection-sub">Uses today&apos;s balance plus deposits only. Assumes 0% growth and 0% interest.</div>
+            </div>
+            <div className="rt-projection-result">
+              <span>Projected net worth in {projection.years} {projection.years === 1 ? 'year' : 'years'}</span>
+              <strong>{fmtCur(projectedContributionNetWorth)}</strong>
+              <small>{fmtCur(annualProjectedContributions * projection.years)} in new contributions</small>
+            </div>
+          </div>
+          <div className="rt-projection-inputs">
+            <label className="rt-projection-field">
+              <span>Years</span>
+              <input type="number" min="0" max="100" step="1" value={projection.years} onChange={e => updateProjection('years', e.target.value)} />
+            </label>
+            {[
+              ['hsaAnnual', 'HSA / year'],
+              ['k401Annual', '401k / year'],
+              ['esppAnnual', 'ESPP / year'],
+              ['brokerageAnnual', 'Brokerage / year'],
+              ['hysaAnnual', 'HYSA / year'],
+            ].map(([field, label]) => (
+              <label className="rt-projection-field" key={field}>
+                <span>{label}</span>
+                <div className="rt-projection-money"><span>$</span><input type="number" min="0" step="100" value={projection[field]} onChange={e => updateProjection(field, e.target.value)} /></div>
+              </label>
+            ))}
           </div>
         </div>
       </div>
@@ -704,8 +757,14 @@ export function Retirement() {
         {chartData.length > 1 && (
           <div className="rt-chart-wrap">
             <div className="rt-chart-title">Cumulative Contributions — {year}</div>
-            <ResponsiveContainer width="100%" height={220}>
-              <AreaChart data={chartData} margin={{ top: 8, right: 12, left: 8, bottom: 0 }}>
+            <ChartView label="Cumulative Contributions" defaultView="area"
+              data={chartData} margin={{ top: 8, right: 12, left: 8, bottom: 0 }}
+              series={[
+                { dataKey: 'HSA total', color: '#38bdf8', fill: 'url(#hsaGrad)', fillOpacity: 1 },
+                { dataKey: 'HSA (you)', color: '#0ea5e9', strokeWidth: 1.5, fill: 'none', strokeDasharray: '4 2' },
+                { dataKey: '401k total', color: '#a78bfa', fill: 'url(#k401Grad)', fillOpacity: 1 },
+                { dataKey: '401k (you)', color: '#7c3aed', strokeWidth: 1.5, fill: 'none', strokeDasharray: '4 2' },
+              ]}>
                 <defs>
                   <linearGradient id="hsaGrad" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="5%" stopColor="#38bdf8" stopOpacity={0.3} /><stop offset="95%" stopColor="#38bdf8" stopOpacity={0.02} />
@@ -718,12 +777,7 @@ export function Retirement() {
                 <YAxis tick={{ fontSize: 11 }} tickLine={false} axisLine={false} tickFormatter={v => '$' + (v >= 1000 ? (v / 1000).toFixed(1) + 'k' : v)} width={52} />
                 <Tooltip formatter={(v, name) => [fmtCur(v), name]} contentStyle={{ fontSize: 12 }} />
                 <Legend wrapperStyle={{ fontSize: 12 }} />
-                <Area type="monotone" dataKey="HSA total"  stroke="#38bdf8" strokeWidth={2} fill="url(#hsaGrad)"  dot={false} />
-                <Area type="monotone" dataKey="HSA (you)"  stroke="#0ea5e9" strokeWidth={1.5} fill="none" strokeDasharray="4 2" dot={false} />
-                <Area type="monotone" dataKey="401k total" stroke="#a78bfa" strokeWidth={2} fill="url(#k401Grad)" dot={false} />
-                <Area type="monotone" dataKey="401k (you)" stroke="#7c3aed" strokeWidth={1.5} fill="none" strokeDasharray="4 2" dot={false} />
-              </AreaChart>
-            </ResponsiveContainer>
+            </ChartView>
           </div>
         )}
 
@@ -1134,6 +1188,23 @@ export function Retirement() {
       {/* ════ Brokerage tab ═════════════════════════════════════════════════════ */}
       {rtTab === 'brokerage' && <>
 
+        <div className="rt-form-wrap rt-brk-cash-wrap">
+          <div>
+            <div className="rt-form-title">Uninvested Cash</div>
+            <div className="rt-form-note">Cash available in the brokerage account that is not currently invested.</div>
+          </div>
+          <div className="rt-form-field rt-brk-cash-field">
+            <label className="rt-form-lbl" htmlFor="brokerage-cash">Cash Balance</label>
+            <div className="rt-brk-cash-input-wrap">
+              <span>$</span>
+              <input id="brokerage-cash" className="rt-form-inp rt-inp-money" type="number" min="0" step="0.01"
+                value={brokerage.cash || ''}
+                placeholder="0.00"
+                onChange={e => updateBrokerage({ cash: Math.max(0, parseFloat(e.target.value) || 0) })} />
+            </div>
+          </div>
+        </div>
+
         <div className="rt-form-wrap">
           <div className="rt-form-title">Add Position</div>
           <div className="rt-brk-form">
@@ -1160,7 +1231,7 @@ export function Retirement() {
           </div>
         </div>
 
-        {brkHoldingsWithValues.length > 0 ? (
+        {brkHoldingsWithValues.length > 0 || brkCash > 0 ? (
           <div className="rt-table-wrap">
             <div className="rt-table-header-row">
               <span className="rt-table-title">
@@ -1182,6 +1253,17 @@ export function Retirement() {
                   </tr>
                 </thead>
                 <tbody>
+                  {brkCash > 0 && (
+                    <tr className="rt-brk-cash-row">
+                      <td className="rt-date-cell rt-brk-ticker">CASH</td>
+                      <td className="rt-brk-name">Uninvested cash</td>
+                      <td className="rt-amt">—</td>
+                      <td className="rt-amt">—</td>
+                      <td className="rt-amt rt-total-amt">{fmtCur(brkCash)}</td>
+                      <td className="rt-amt">{brkTotal > 0 ? ((brkCash / brkTotal) * 100).toFixed(1) + '%' : '—'}</td>
+                      <td className="rt-col-actions"></td>
+                    </tr>
+                  )}
                   {brkHoldingsWithValues.map(h => {
                     const isEditing = brkEditId === h.id
                     return (

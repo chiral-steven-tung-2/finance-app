@@ -1,5 +1,6 @@
 import { useState, useCallback } from 'react'
-import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, ReferenceLine } from 'recharts'
+import { XAxis, YAxis, Tooltip, ReferenceLine } from 'recharts'
+import { ChartView } from './ChartView'
 
 // ── Scoring helpers ────────────────────────────────────────────────────────────
 
@@ -175,8 +176,9 @@ function PriceChart({ prices, ticker }) {
           ))}
         </div>
       </div>
-      <ResponsiveContainer width="100%" height={220}>
-        <LineChart data={data} margin={{ top: 8, right: 8, left: 8, bottom: 0 }}>
+      <ChartView label={`${ticker} Price History`} data={data}
+        margin={{ top: 8, right: 8, left: 8, bottom: 0 }}
+        series={[{ dataKey: 'price', color: positive ? '#22c55e' : '#f87171' }]}>
           <XAxis dataKey="date" tick={{ fontSize: 11 }} tickLine={false} axisLine={false}
             tickFormatter={d => d.slice(0, 7)} interval="preserveStartEnd" />
           <YAxis domain={[minP * 0.97, maxP * 1.03]} tick={{ fontSize: 11 }} tickLine={false}
@@ -186,10 +188,7 @@ function PriceChart({ prices, ticker }) {
             labelFormatter={l => l}
             contentStyle={{ fontSize: 12 }}
           />
-          <Line type="monotone" dataKey="price" dot={false} strokeWidth={2}
-            stroke={positive ? '#22c55e' : '#f87171'} />
-        </LineChart>
-      </ResponsiveContainer>
+      </ChartView>
     </div>
   )
 }

@@ -3,6 +3,7 @@ import {
   PieChart, Pie, Cell, Tooltip, ResponsiveContainer,
   BarChart, Bar, XAxis, YAxis, CartesianGrid,
 } from 'recharts'
+import { ChartViewControls } from './ChartView'
 
 const NO_CATEGORY = '(Uncategorized)'
 
@@ -33,6 +34,7 @@ const AXIS_TICK = { fontSize: 11, fill: '#9ca3af' }
 const GRID = 'rgba(128,128,128,0.1)'
 
 export function CategoryDonut({ activeTxs }) {
+  const [view, setView] = useState('donut')
   const data = useMemo(() => {
     const map = new Map()
     for (const t of activeTxs) {
@@ -52,15 +54,32 @@ export function CategoryDonut({ activeTxs }) {
   return (
     <div className="chart-card">
       <div className="chart-card-title">Spending by Category</div>
+      <ChartViewControls label="Spending by Category" value={view} onChange={setView}
+        options={[
+          { value: 'donut', label: 'Donut' },
+          { value: 'pie', label: 'Pie' },
+          { value: 'bar', label: 'Bar' },
+        ]} />
       <div className="donut-layout">
         <div className="donut-pie">
           <ResponsiveContainer width="100%" height={200}>
-            <PieChart>
+            {view === 'bar' ? (
+              <BarChart data={data} margin={{ top: 4, right: 4, left: 0, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke={GRID} vertical={false} />
+                <XAxis dataKey="name" tick={false} tickLine={false} axisLine={false} />
+                <YAxis tick={AXIS_TICK} tickLine={false} axisLine={false}
+                  tickFormatter={v => `$${v >= 1000 ? `${(v / 1000).toFixed(1)}k` : v}`} width={60} />
+                <Tooltip formatter={v => [dollarFmt(v), 'Spending']} {...TOOLTIP} />
+                <Bar dataKey="value" radius={[3, 3, 0, 0]}>
+                  {data.map((d, i) => <Cell key={d.name} fill={CAT_COLORS[i % CAT_COLORS.length]} />)}
+                </Bar>
+              </BarChart>
+            ) : <PieChart>
               <Pie
                 data={data}
                 cx="50%"
                 cy="50%"
-                innerRadius={55}
+                innerRadius={view === 'donut' ? 55 : 0}
                 outerRadius={88}
                 paddingAngle={2}
                 dataKey="value"
@@ -74,7 +93,7 @@ export function CategoryDonut({ activeTxs }) {
                 formatter={(v) => [dollarFmt(v), '']}
                 {...TOOLTIP}
               />
-            </PieChart>
+            </PieChart>}
           </ResponsiveContainer>
         </div>
         <div className="donut-legend">

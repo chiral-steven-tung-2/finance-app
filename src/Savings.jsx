@@ -1,8 +1,8 @@
 import { useState, useEffect, useMemo } from 'react'
 import {
-  LineChart, Line, XAxis, YAxis, CartesianGrid,
-  Tooltip, Legend, ResponsiveContainer,
+  XAxis, YAxis, CartesianGrid, Tooltip, Legend,
 } from 'recharts'
+import { ChartView } from './ChartView'
 
 // ─── Constants ────────────────────────────────────────────
 const TICKERS = [
@@ -253,19 +253,19 @@ function SavingsCard({ years, budgetMonthly }) {
             <div className="ss-val credit-color">{fmt(earned)}</div></div>
         </div>
 
-        <ResponsiveContainer width="100%" height={190}>
-          <LineChart data={proj} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
+        <ChartView label="Savings Projection" height={190}
+          data={proj} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}
+          series={[
+            { dataKey: 'balance', color: '#818cf8', strokeWidth: 2.5 },
+            { dataKey: 'contributed', color: '#9ca3af', strokeWidth: 1.5, strokeDasharray: '5 5' },
+          ]}>
             <CartesianGrid strokeDasharray="3 3" stroke={GRID} vertical={false} />
             <XAxis dataKey="year" tick={AX} tickLine={false} axisLine={false} tickFormatter={v => `${v}y`} />
             <YAxis tick={AX} tickLine={false} axisLine={false} tickFormatter={fmtY} width={58} />
             <Tooltip {...CHART_STYLE}
               formatter={(v, k) => [fmt(v), k === 'balance' ? 'Balance' : 'Contributed']}
               labelFormatter={v => `Year ${v}`} />
-            <Line type="monotone" dataKey="balance"     stroke="#818cf8" strokeWidth={2.5} dot={false} />
-            <Line type="monotone" dataKey="contributed" stroke="#9ca3af" strokeWidth={1.5}
-              strokeDasharray="5 5" dot={false} />
-          </LineChart>
-        </ResponsiveContainer>
+        </ChartView>
       </>}
     </div>
   )
@@ -399,8 +399,9 @@ function InvestmentCard({ ticker, color, fallbackName, defaultCagr, years,
           <div className="inv-chart-label">
             Historical growth of {fmt(normBase)} · {stockData?.prices?.[0]?.date ?? ''}
           </div>
-          <ResponsiveContainer width="100%" height={150}>
-            <LineChart data={histData} margin={{ top: 4, right: 4, left: 0, bottom: 0 }}>
+          <ChartView label={`${ticker} Historical Growth`} height={150}
+            data={histData} margin={{ top: 4, right: 4, left: 0, bottom: 0 }}
+            series={[{ dataKey: 'value', color }]}>
               <CartesianGrid strokeDasharray="3 3" stroke={GRID} vertical={false} />
               <XAxis dataKey="date" tick={false} axisLine={false} tickLine={false} />
               <YAxis tick={{ ...AX, fontSize: 10 }} tickLine={false} axisLine={false}
@@ -408,9 +409,7 @@ function InvestmentCard({ ticker, color, fallbackName, defaultCagr, years,
               <Tooltip {...CHART_STYLE}
                 formatter={(v) => [fmt(v), `${ticker} value`]}
                 labelFormatter={v => v} />
-              <Line type="monotone" dataKey="value" stroke={color} strokeWidth={2} dot={false} />
-            </LineChart>
-          </ResponsiveContainer>
+          </ChartView>
         </div>
       )}
     </div>
@@ -462,8 +461,19 @@ function ComparisonChart({ years, savForm, investForms, stocksData, budgetSaving
         <span className="sav-card-title">Growth Comparison</span>
         <span className="sav-card-sub">All projections · {years}-year horizon</span>
       </div>
-      <ResponsiveContainer width="100%" height={300}>
-        <LineChart data={data} margin={{ top: 8, right: 16, left: 0, bottom: 0 }}>
+      <ChartView label="Growth Comparison" height={300}
+        data={data} margin={{ top: 8, right: 16, left: 0, bottom: 0 }}
+        series={[
+          { dataKey: 'contributions', name: 'Contributions only', color: '#6b7280', strokeWidth: 1.5, strokeDasharray: '5 5' },
+          ...((principal > 0 || savMonthly > 0)
+            ? [{ dataKey: 'savings', name: 'Savings (HYSA)', color: '#818cf8', strokeWidth: 2.5 }]
+            : []),
+          ...TICKERS.filter(t => {
+            const iForm = investForms[t.id] ?? {}
+            const mo = parseFloat(iForm.monthly) || (budgetMonthlies?.[t.id] ?? 0)
+            return (parseFloat(iForm.initial) || 0) > 0 || mo > 0
+          }).map(t => ({ dataKey: t.id, name: t.id, color: t.color, strokeWidth: 2.5 })),
+        ]}>
           <CartesianGrid strokeDasharray="3 3" stroke={GRID} vertical={false} />
           <XAxis dataKey="year" tick={AX} tickLine={false} axisLine={false}
             tickFormatter={v => `${v}y`} />
@@ -474,23 +484,7 @@ function ComparisonChart({ years, savForm, investForms, stocksData, budgetSaving
               k === 'contributions' ? 'Contributions only' : k]}
             labelFormatter={v => `Year ${v}`} />
           <Legend wrapperStyle={{ fontSize: 12, paddingTop: 12 }} />
-          <Line type="monotone" dataKey="contributions" name="Contributions only"
-            stroke="#6b7280" strokeWidth={1.5} strokeDasharray="5 5" dot={false} />
-          {(principal > 0 || savMonthly > 0) && (
-            <Line type="monotone" dataKey="savings" name="Savings (HYSA)"
-              stroke="#818cf8" strokeWidth={2.5} dot={false} />
-          )}
-          {TICKERS.map(t => {
-            const iForm = investForms[t.id] ?? {}
-            const mo = parseFloat(iForm.monthly) || (budgetMonthlies?.[t.id] ?? 0)
-            const has = (parseFloat(iForm.initial) || 0) > 0 || mo > 0
-            return has ? (
-              <Line key={t.id} type="monotone" dataKey={t.id} name={t.id}
-                stroke={t.color} strokeWidth={2.5} dot={false} />
-            ) : null
-          })}
-        </LineChart>
-      </ResponsiveContainer>
+      </ChartView>
     </div>
   )
 }

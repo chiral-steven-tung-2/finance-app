@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import {
-  BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
+  XAxis, YAxis, CartesianGrid, Tooltip, Legend,
 } from 'recharts'
 import {
   BarChart3, Blend, CircleDollarSign, GitBranch, Landmark, LayoutDashboard,
@@ -18,16 +18,24 @@ import { Merchants } from './Merchants'
 import { Stocks } from './Stocks'
 import { Retirement } from './Retirement'
 import { Combine } from './Combine'
+import { ChartView } from './ChartView'
+import { CategoryDonut } from './Charts'
 import { loadFromServer, onSyncStatus, getSyncStatus } from './dataPersistence'
 import './App.css'
 
 const STORAGE_KEY     = 'finance-excluded-ids'
 const STORAGE_CAT_KEY = 'finance-excluded-categories'
+const STORAGE_CATEGORY_OVERRIDES_KEY = 'finance-category-overrides'
 
 function loadSet(key) {
   try { return new Set(JSON.parse(localStorage.getItem(key) || '[]')) } catch { return new Set() }
 }
 function saveSet(key, set) { localStorage.setItem(key, JSON.stringify([...set])) }
+
+function loadCategoryOverrides() {
+  try { return JSON.parse(localStorage.getItem(STORAGE_CATEGORY_OVERRIDES_KEY) || '{}') }
+  catch { return {} }
+}
 
 const NO_CATEGORY = '(Uncategorized)'
 
@@ -136,6 +144,7 @@ function App() {
   const [transactions, setTransactions] = useState([])
   const [excluded,     setExcluded]     = useState(() => loadSet(STORAGE_KEY))
   const [excludedCats, setExcludedCats] = useState(() => loadSet(STORAGE_CAT_KEY))
+  const [categoryOverrides, setCategoryOverrides] = useState(loadCategoryOverrides)
   const [loading,    setLoading]    = useState(true)
   const [error,      setError]      = useState(null)
   const [refreshKey, setRefreshKey] = useState(0)
@@ -186,9 +195,24 @@ function App() {
     setError(null)
     fetch('/api/transactions')
       .then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() })
-      .then(data => { setTransactions(data); setLoading(false) })
+      .then(data => {
+        const savedOverrides = loadCategoryOverrides()
+        setTransactions(data.map(tx => savedOverrides[tx.id] === undefined
+          ? tx
+          : { ...tx, category: savedOverrides[tx.id] || null }))
+        setLoading(false)
+      })
       .catch(e => { setError(e.message); setLoading(false) })
   }, [refreshKey])
+
+  function changeCategory(txId, category) {
+    setTransactions(current => current.map(tx => tx.id === txId ? { ...tx, category: category || null } : tx))
+    setCategoryOverrides(current => {
+      const next = { ...current, [txId]: category }
+      localStorage.setItem(STORAGE_CATEGORY_OVERRIDES_KEY, JSON.stringify(next))
+      return next
+    })
+  }
 
   const accounts = useMemo(() => {
     const seen = new Set()
@@ -241,6 +265,11 @@ function App() {
     }
     return [...map.entries()].sort((a, b) => a[0].localeCompare(b[0]))
   }, [transactions])
+
+  const categoryOptions = useMemo(() =>
+    categories.map(([category]) => category).filter(category => category !== NO_CATEGORY),
+    [categories]
+  )
 
   // Filtered active txs for overview charts/table
   const activeTxs = useMemo(() => filtered.filter(t => !isExcluded(t)), [filtered, isExcluded])
@@ -521,20 +550,22 @@ function App() {
 
         <InsightPanel insights={overviewInsights} />
 
-        {monthlyStats.length > 1 && (
+        {monthlyStats.length > 0 && (
           <div className="ov-spending-analytics">
             <div className="ov-analytics-title">Spending Analytics</div>
             <div className="nw-chart-card">
               <div className="nw-card-title">Monthly Cash Flow</div>
-              <ResponsiveContainer width="100%" height={210}>
-                <BarChart
+              <ChartView label="Monthly Cash Flow" defaultView="bar" height={210}
+                  series={[
+                    { dataKey: 'Income', color: '#4ade80' },
+                    { dataKey: 'Spending', color: '#f87171' },
+                  ]}
                   data={monthlyStats.slice(-12).map(m => {
                     const [y, mo] = m.month.split('-')
                     const label = new Date(+y, +mo - 1, 1).toLocaleString('en-US', { month: 'short', year: '2-digit' })
                     return { month: label, Income: Math.round(m.income), Spending: Math.round(m.spending) }
                   })}
                   margin={{ top: 4, right: 4, left: 0, bottom: 0 }}
-                  barCategoryGap="30%" barGap={3}
                 >
                   <CartesianGrid strokeDasharray="3 3" stroke="rgba(128,128,128,0.09)" vertical={false} />
                   <XAxis dataKey="month" tick={{ fontSize: 10, fill: '#9ca3af' }} tickLine={false} axisLine={false} />
@@ -545,10 +576,8 @@ function App() {
                     formatter={(v, k) => [new Intl.NumberFormat('en-US',{style:'currency',currency:'USD',maximumFractionDigits:0}).format(v), k]}
                     labelFormatter={v => v}
                   />
-                  <Bar dataKey="Income"   fill="#4ade80" radius={[3,3,0,0]} />
-                  <Bar dataKey="Spending" fill="#f87171" radius={[3,3,0,0]} />
-                </BarChart>
-              </ResponsiveContainer>
+                  <Legend wrapperStyle={{ fontSize: 12 }} />
+              </ChartView>
               {ovHasIncome && (
                 <div className="nw-cf-stats">
                   <div className="nw-cf-item">
@@ -570,6 +599,7 @@ function App() {
                 </div>
               )}
             </div>
+            <CategoryDonut activeTxs={allActiveTxs} />
           </div>
         )}
 
@@ -614,7 +644,17 @@ function App() {
                         </td>
                         <td className="col-date">{tx.date}</td>
                         <td className="col-desc">{tx.description}</td>
-                        <td className="col-cat">{tx.category || <span className="muted">—</span>}</td>
+                        <td className="col-cat">
+                          <select
+                            className="tx-category-select"
+                            value={tx.category || ''}
+                            onChange={event => changeCategory(tx.id, event.target.value)}
+                            aria-label={`Category for ${tx.description}`}
+                          >
+                            <option value="">Uncategorized</option>
+                            {categoryOptions.map(category => <option key={category} value={category}>{category}</option>)}
+                          </select>
+                        </td>
                         <td className="col-account">{tx.account}</td>
                         <td className={`col-amount ${tx.amount >= 0 ? 'credit' : 'debit'}`}>
                           {tx.amount >= 0 ? '+' : ''}{fmt(tx.amount)}
