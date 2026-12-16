@@ -12,6 +12,7 @@ const KNOWN_LIMITS = {
   2024: { hsaInd: 4150,  hsaFam: 8300,  k401: 23000, catchUp: 7500 },
   2025: { hsaInd: 4300,  hsaFam: 8550,  k401: 23500, catchUp: 7500 },
   2026: { hsaInd: 4400,  hsaFam: 8750,  k401: 24500, catchUp: 8000 },
+  2027: { hsaInd: 4500,  hsaFam: 9000,  k401: 25500, catchUp: 8500 },
 }
 const LATEST_LIMIT_YEAR = Math.max(...Object.keys(KNOWN_LIMITS).map(Number))
 
@@ -23,8 +24,9 @@ function load() {
       settings: {
         hsaType:            raw.settings?.hsaType            ?? 'individual',
         catchUp:            raw.settings?.catchUp            ?? false,
-        hsaLimit:           raw.settings?.hsaLimit           ?? null,
-        k401Limit:          raw.settings?.k401Limit          ?? null,
+        // Limit overrides are per year; older saves stored a single override, which was set for 2026.
+        hsaLimits:          raw.settings?.hsaLimits  ?? (raw.settings?.hsaLimit  != null ? { 2026: raw.settings.hsaLimit }  : {}),
+        k401Limits:         raw.settings?.k401Limits ?? (raw.settings?.k401Limit != null ? { 2026: raw.settings.k401Limit } : {}),
         hsaEmployerAnnual:  raw.settings?.hsaEmployerAnnual  ?? 2000,
       },
       espp: {
@@ -59,7 +61,7 @@ function load() {
   } catch {
     return {
       entries: [],
-      settings: { hsaType: 'individual', catchUp: false, hsaLimit: null, k401Limit: null, hsaEmployerAnnual: 2000 },
+      settings: { hsaType: 'individual', catchUp: false, hsaLimits: {}, k401Limits: {}, hsaEmployerAnnual: 2000 },
       espp: { ticker: 'MSFT', discountPct: 10, contributions: [], purchases: [] },
       brokerage: { holdings: [], cash: 0, history: [] },
       rsu: { ticker: 'MSFT', grants: [] },
@@ -227,6 +229,7 @@ export function Retirement() {
   const yearsWithData = useMemo(() => {
     const s = new Set(entries.map(e => getYear(e)))
     s.add(currentYear)
+    s.add(currentYear + 1)
     return [...s].sort((a, b) => b - a)
   }, [entries, currentYear])
   const [year, setYear] = useState(currentYear)
@@ -241,6 +244,11 @@ export function Retirement() {
   function updateSettings(patch) {
     const next = { ...state, settings: { ...settings, ...patch } }
     setState(next); save(next)
+  }
+
+  function yearLimitPatch(field, value) {
+    const { [year]: _previous, ...others } = settings[field]
+    return { [field]: value == null ? others : { ...others, [year]: value } }
   }
 
   function addEntry() {
@@ -289,8 +297,8 @@ export function Retirement() {
   const limits = useMemo(() => {
     const known = KNOWN_LIMITS[year] ?? KNOWN_LIMITS[LATEST_LIMIT_YEAR]
     return {
-      hsa:          settings.hsaLimit  ?? (settings.hsaType === 'family' ? known.hsaFam : known.hsaInd),
-      k401:         settings.k401Limit ?? (known.k401 + (settings.catchUp ? known.catchUp : 0)),
+      hsa:          settings.hsaLimits[year]  ?? (settings.hsaType === 'family' ? known.hsaFam : known.hsaInd),
+      k401:         settings.k401Limits[year] ?? (known.k401 + (settings.catchUp ? known.catchUp : 0)),
       knownYear:    year in KNOWN_LIMITS,
       catchUp:      known.catchUp,
     }
@@ -837,22 +845,22 @@ export function Retirement() {
               <div className="rt-settings-field">
                 <label className="rt-settings-lbl">HSA Coverage Type</label>
                 <div className="rt-toggle-group">
-                  <button className={`rt-toggle-btn${settings.hsaType === 'individual' ? ' active' : ''}`} onClick={() => updateSettings({ hsaType: 'individual', hsaLimit: null })}>Individual</button>
-                  <button className={`rt-toggle-btn${settings.hsaType === 'family' ? ' active' : ''}`} onClick={() => updateSettings({ hsaType: 'family', hsaLimit: null })}>Family</button>
+                  <button className={`rt-toggle-btn${settings.hsaType === 'individual' ? ' active' : ''}`} onClick={() => updateSettings({ hsaType: 'individual', ...yearLimitPatch('hsaLimits', null) })}>Individual</button>
+                  <button className={`rt-toggle-btn${settings.hsaType === 'family' ? ' active' : ''}`} onClick={() => updateSettings({ hsaType: 'family', ...yearLimitPatch('hsaLimits', null) })}>Family</button>
                 </div>
               </div>
               <div className="rt-settings-field">
                 <label className="rt-settings-lbl">401k Catch-up (age 50+)</label>
                 <div className="rt-toggle-group">
-                  <button className={`rt-toggle-btn${!settings.catchUp ? ' active' : ''}`} onClick={() => updateSettings({ catchUp: false, k401Limit: null })}>No</button>
-                  <button className={`rt-toggle-btn${settings.catchUp ? ' active' : ''}`} onClick={() => updateSettings({ catchUp: true, k401Limit: null })}>Yes (+{fmtCur(limits.catchUp)})</button>
+                  <button className={`rt-toggle-btn${!settings.catchUp ? ' active' : ''}`} onClick={() => updateSettings({ catchUp: false, ...yearLimitPatch('k401Limits', null) })}>No</button>
+                  <button className={`rt-toggle-btn${settings.catchUp ? ' active' : ''}`} onClick={() => updateSettings({ catchUp: true, ...yearLimitPatch('k401Limits', null) })}>Yes (+{fmtCur(limits.catchUp)})</button>
                 </div>
               </div>
               <div className="rt-settings-field">
-                <label className="rt-settings-lbl">Override HSA Limit (you + employer) {!limits.knownYear && <span className="rt-settings-hint">(unknown year)</span>}</label>
+                <label className="rt-settings-lbl">Override {year} HSA Limit (you + employer) {!limits.knownYear && <span className="rt-settings-hint">(unknown year)</span>}</label>
                 <input className="rt-settings-inp" type="number" min="0" step="50"
-                  placeholder={`${limits.hsa} (IRS default)`} value={settings.hsaLimit ?? ''}
-                  onChange={e => updateSettings({ hsaLimit: e.target.value ? parseFloat(e.target.value) : null })} />
+                  placeholder={`${limits.hsa} (IRS default)`} value={settings.hsaLimits[year] ?? ''}
+                  onChange={e => updateSettings(yearLimitPatch('hsaLimits', e.target.value ? parseFloat(e.target.value) : null))} />
               </div>
               <div className="rt-settings-field">
                 <label className="rt-settings-lbl">Employer HSA / year</label>
@@ -861,10 +869,10 @@ export function Retirement() {
                   onChange={e => updateSettings({ hsaEmployerAnnual: parseFloat(e.target.value) || 0 })} />
               </div>
               <div className="rt-settings-field">
-                <label className="rt-settings-lbl">Override 401k Limit {!limits.knownYear && <span className="rt-settings-hint">(unknown year)</span>}</label>
+                <label className="rt-settings-lbl">Override {year} 401k Limit {!limits.knownYear && <span className="rt-settings-hint">(unknown year)</span>}</label>
                 <input className="rt-settings-inp" type="number" min="0" step="100"
-                  placeholder={`${limits.k401} (IRS default)`} value={settings.k401Limit ?? ''}
-                  onChange={e => updateSettings({ k401Limit: e.target.value ? parseFloat(e.target.value) : null })} />
+                  placeholder={`${limits.k401} (IRS default)`} value={settings.k401Limits[year] ?? ''}
+                  onChange={e => updateSettings(yearLimitPatch('k401Limits', e.target.value ? parseFloat(e.target.value) : null))} />
               </div>
             </div>
             <div className="rt-settings-note">The HSA limit is the IRS cap on your and your employer&apos;s contributions combined. Employer HSA / year only sets the suggested employer amount shown when logging a pay period. 401k limit is employee elective deferral only.</div>
