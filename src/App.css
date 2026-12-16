@@ -5758,6 +5758,9 @@
 .rt-brk-cash-input-wrap { position: relative; }
 .rt-brk-cash-input-wrap > span { position: absolute; left: 11px; top: 50%; z-index: 1; color: var(--text-muted); transform: translateY(-50%); pointer-events: none; }
 .rt-brk-cash-input-wrap .rt-form-inp { width: 100%; padding-left: 24px; }
+.rt-brk-cash-input-wrap .rt-form-inp[readonly] { opacity: 0.7; cursor: default; }
+.rt-brk-view-date { display: flex; gap: 6px; align-items: center; }
+.rt-brk-view-date .rt-form-inp { flex: 1; min-width: 0; }
 .rt-brk-cash-row td { background: var(--accent-bg); }
 .rt-brk-cash-row .rt-brk-ticker { color: var(--accent); }
 .rt-brk-ticker {

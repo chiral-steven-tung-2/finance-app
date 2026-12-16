@@ -76,6 +76,32 @@ export function localISODate(date = new Date()) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
 }
 
+// Brokerage holdings and cash at the end of `date`: today's values minus every change logged after it.
+export function getBrokerageAsOf(brokerage, date) {
+  const later = (brokerage.history ?? []).filter(h => h.date > date)
+  const sharesByTicker = new Map(brokerage.holdings.map(h => [h.ticker, h.shares]))
+  for (const h of later.filter(h => h.ticker)) {
+    sharesByTicker.set(h.ticker, (sharesByTicker.get(h.ticker) ?? 0) - h.shares)
+  }
+  const holdings = [...sharesByTicker].flatMap(([ticker, shares]) => {
+    const rounded = Math.round(shares * 1e6) / 1e6
+    if (rounded <= EPSILON) return []
+    const current = brokerage.holdings.find(h => h.ticker === ticker)
+    return [{ id: current?.id ?? `past-${ticker}`, ticker, shares: rounded }]
+  })
+  const cash = Math.round(((Number(brokerage.cash) || 0) - sumOf(later.filter(h => h.cash != null), 'cash')) * 100) / 100
+  return { holdings, cash: Math.max(0, cash) }
+}
+
+// Low from the session on or before `date`, so weekends and holidays use the prior trading day.
+export function getLowOnOrBefore(lows = [], date) {
+  let match = null
+  for (const point of lows) {
+    if (point.date <= date && Number.isFinite(point.low) && point.low > 0 && (!match || point.date > match.date)) match = point
+  }
+  return match
+}
+
 // Stores only diffs, merging same-day changes to the same ticker (or cash) and dropping ones that net to zero.
 export function recordBrokerageChange(history = [], date, change) {
   const key = change.ticker ? 'shares' : 'cash'

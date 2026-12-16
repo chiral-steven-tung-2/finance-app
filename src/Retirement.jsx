@@ -3,7 +3,7 @@ import {
   XAxis, YAxis, Tooltip, Legend, ReferenceLine,
 } from 'recharts'
 import { ChartView } from './ChartView'
-import { HISTORY_DAYS, NET_WORTH_RANGES, getDailyNetWorth, getNetWorthEvents, getNetWorthRange, getRangeStart, localISODate, recordBrokerageChange } from './retirementNetWorth'
+import { HISTORY_DAYS, NET_WORTH_RANGES, getBrokerageAsOf, getDailyNetWorth, getLowOnOrBefore, getNetWorthEvents, getNetWorthRange, getRangeStart, localISODate, recordBrokerageChange } from './retirementNetWorth'
 
 const STORAGE_KEY = 'finance-retirement-v1'
 
@@ -81,8 +81,8 @@ function fmtDate(iso) {
 function todayISO() { return new Date().toISOString().slice(0, 10) }
 function getYear(e) { return parseInt(e.date.slice(0, 4), 10) }
 
-function DailyNetWorthChart({ events }) {
-  const tickerKey = JSON.stringify([...new Set(events.holdings.map(h => h.ticker))].sort())
+function useDailyLows(tickers) {
+  const tickerKey = JSON.stringify([...new Set(tickers)].sort())
   const [history, setHistory] = useState(null)
 
   useEffect(() => {
@@ -104,7 +104,10 @@ function DailyNetWorthChart({ events }) {
     return () => controller.abort()
   }, [tickerKey])
 
-  const current = history?.tickerKey === tickerKey ? history : null
+  return history?.tickerKey === tickerKey ? history : null
+}
+
+function DailyNetWorthChart({ events, current }) {
   const allPoints = current?.lows ? getDailyNetWorth(events, current.lows) : []
   const [rangeKey, setRangeKey] = useState('30d')
   const range = NET_WORTH_RANGES.find(r => r.key === rangeKey)
@@ -468,10 +471,13 @@ export function Retirement() {
   const [brkForm, setBrkForm] = useState({ ticker: '', shares: '' })
   const [brkEditId, setBrkEditId] = useState(null)
   const [brkEditShares, setBrkEditShares] = useState('')
-  const [brkChangeDate, setBrkChangeDate] = useState(localISODate)
+  const [brkViewDate, setBrkViewDate] = useState(localISODate)
+  const brkToday = localISODate()
+  const brkReadOnly = brkViewDate < brkToday
 
   function updateBrokerage(patch, changes = []) {
-    const history = changes.reduce((h, change) => recordBrokerageChange(h, brkChangeDate, change), patch.history ?? brokerage.history)
+    if (brkReadOnly) return
+    const history = changes.reduce((h, change) => recordBrokerageChange(h, brkToday, change), patch.history ?? brokerage.history)
     const next = { ...state, brokerage: { ...brokerage, ...patch, history } }
     setState(next); save(next)
   }
@@ -485,6 +491,27 @@ export function Retirement() {
     if (!date) return
     const history = brokerage.history.map(h => h === entry ? { ...h, date } : h).sort((a, b) => a.date.localeCompare(b.date))
     updateBrokerage({ history })
+  }
+
+  // Deleting a logged change also undoes it, so a mistyped edit is fully reverted.
+  function deleteHistoryEntry(entry) {
+    const label = entry.ticker
+      ? `${entry.shares > 0 ? '+' : ''}${entry.shares} ${entry.ticker} shares`
+      : `${entry.cash > 0 ? '+' : ''}${fmtCur(entry.cash)} cash`
+    if (!globalThis.confirm(`Delete the ${label} change from ${fmtDate(entry.date)}? This also undoes it in your current brokerage balance.`)) return
+    const history = brokerage.history.filter(h => h !== entry)
+    if (!entry.ticker) {
+      updateBrokerage({ history, cash: Math.max(0, Math.round((brkCash - entry.cash) * 100) / 100) })
+      return
+    }
+    const existing = brokerage.holdings.find(h => h.ticker === entry.ticker)
+    const shares = Math.round(((existing?.shares ?? 0) - entry.shares) * 1e6) / 1e6
+    const holdings = shares <= 0
+      ? brokerage.holdings.filter(h => h.ticker !== entry.ticker)
+      : existing
+        ? brokerage.holdings.map(h => h === existing ? { ...h, shares } : h)
+        : [...brokerage.holdings, { id: uid(), ticker: entry.ticker, shares }]
+    updateBrokerage({ history, holdings })
   }
 
   function addHolding() {
@@ -624,6 +651,27 @@ export function Retirement() {
     () => getNetWorthEvents({ entries, hysa, espp, brokerage }),
     [entries, hysa, espp, brokerage],
   )
+  const dailyLows = useDailyLows(netWorthEvents.holdings.map(h => h.ticker))
+
+  // The Brokerage table shows today's live values, or a read-only snapshot priced at that day's lows.
+  const brkView = useMemo(() => {
+    if (!brkReadOnly) {
+      return { holdings: brkHoldingsWithValues, cash: brkCash, total: brkTotal }
+    }
+    const snapshot = getBrokerageAsOf(brokerage, brkViewDate)
+    const holdings = snapshot.holdings.map(h => {
+      const session = getLowOnOrBefore(dailyLows?.lows?.[h.ticker], brkViewDate)
+      const price = session?.low ?? null
+      return {
+        ...h, price, priceDate: session?.date ?? null,
+        value: price != null ? h.shares * price : null,
+        priceState: dailyLows?.lows ? 'ok' : dailyLows?.error ? 'error' : 'loading',
+        priceName: prices[h.ticker]?.name,
+      }
+    })
+    const invested = holdings.reduce((s, h) => s + (h.value ?? 0), 0)
+    return { holdings, cash: snapshot.cash, total: invested + snapshot.cash }
+  }, [brkReadOnly, brkHoldingsWithValues, brkCash, brkTotal, brokerage, brkViewDate, dailyLows, prices])
   const annualProjectedContributions = projection.hsaAnnual + projection.k401Annual + projection.esppAnnual + projection.brokerageAnnual + projection.hysaAnnual
   const projectedContributionNetWorth = totalNetWorth + annualProjectedContributions * projection.years
 
@@ -713,7 +761,7 @@ export function Retirement() {
             </div>
           </div>
         </div>
-        <DailyNetWorthChart events={netWorthEvents} />
+        <DailyNetWorthChart events={netWorthEvents} current={dailyLows} />
         <div className="rt-projection">
           <div className="rt-projection-header">
             <div>
@@ -1319,6 +1367,27 @@ export function Retirement() {
 
         <div className="rt-form-wrap rt-brk-cash-wrap">
           <div>
+            <div className="rt-form-title">View Date</div>
+            <div className="rt-form-note">
+              {brkReadOnly
+                ? `Read-only: showing holdings and cash at the end of ${fmtDate(brkViewDate)}, priced at that day's lows. Switch back to today to make changes.`
+                : 'Changes are logged on today\u2019s date. Pick a past date to see your holdings then. To backdate a change, edit its date in Change History.'}
+            </div>
+          </div>
+          <div className="rt-form-field rt-brk-cash-field">
+            <label className="rt-form-lbl" htmlFor="brokerage-view-date">Show brokerage as of</label>
+            <div className="rt-brk-view-date">
+              <input id="brokerage-view-date" className="rt-form-inp" type="date" max={brkToday}
+                value={brkViewDate} onChange={e => e.target.value && setBrkViewDate(e.target.value > brkToday ? brkToday : e.target.value)} />
+              {brkReadOnly && (
+                <button type="button" className="rt-period-btn" onClick={() => setBrkViewDate(brkToday)}>Today</button>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div className="rt-form-wrap rt-brk-cash-wrap">
+          <div>
             <div className="rt-form-title">Uninvested Cash</div>
             <div className="rt-form-note">Cash available in the brokerage account that is not currently invested.</div>
           </div>
@@ -1327,28 +1396,14 @@ export function Retirement() {
             <div className="rt-brk-cash-input-wrap">
               <span>$</span>
               <input id="brokerage-cash" className="rt-form-inp rt-inp-money" type="number" min="0" step="0.01"
-                value={brokerage.cash || ''}
-                placeholder="0.00"
+                value={brkView.cash || ''}
+                placeholder="0.00" readOnly={brkReadOnly} aria-readonly={brkReadOnly}
                 onChange={e => updateBrokerageCash(e.target.value)} />
             </div>
           </div>
         </div>
 
-        <div className="rt-form-wrap rt-brk-cash-wrap">
-          <div>
-            <div className="rt-form-title">Change Date</div>
-            <div className="rt-form-note">
-              Adding, editing or removing positions and changing cash are logged on this date, so past net worth
-              only includes them from then on. Positions held before change tracking started count on every day.
-            </div>
-          </div>
-          <div className="rt-form-field rt-brk-cash-field">
-            <label className="rt-form-lbl" htmlFor="brokerage-change-date">Record changes as of</label>
-            <input id="brokerage-change-date" className="rt-form-inp" type="date" max={localISODate()}
-              value={brkChangeDate} onChange={e => e.target.value && setBrkChangeDate(e.target.value)} />
-          </div>
-        </div>
-
+        {!brkReadOnly && (
         <div className="rt-form-wrap">
           <div className="rt-form-title">Add Position</div>
           <div className="rt-brk-form">
@@ -1374,14 +1429,15 @@ export function Retirement() {
             </button>
           </div>
         </div>
+        )}
 
-        {brkHoldingsWithValues.length > 0 || brkCash > 0 ? (
+        {brkView.holdings.length > 0 || brkView.cash > 0 ? (
           <div className="rt-table-wrap">
             <div className="rt-table-header-row">
               <span className="rt-table-title">
-                {brokerage.holdings.length} position{brokerage.holdings.length !== 1 ? 's' : ''}
+                {brkView.holdings.length} position{brkView.holdings.length !== 1 ? 's' : ''}
               </span>
-              <span className="rt-table-pace">Total: {fmtCur(brkTotal)}</span>
+              <span className="rt-table-pace">Total: {fmtCur(brkView.total)}</span>
             </div>
             <div className="rt-table-scroll">
               <table className="rt-table">
@@ -1390,25 +1446,25 @@ export function Retirement() {
                     <th>Ticker</th>
                     <th>Name</th>
                     <th>Shares</th>
-                    <th>Price</th>
+                    <th>{brkReadOnly ? `Low on ${fmtDate(brkViewDate)}` : 'Price'}</th>
                     <th>Value</th>
                     <th>% of Portfolio</th>
                     <th className="rt-col-actions"></th>
                   </tr>
                 </thead>
                 <tbody>
-                  {brkCash > 0 && (
+                  {brkView.cash > 0 && (
                     <tr className="rt-brk-cash-row">
                       <td className="rt-date-cell rt-brk-ticker">CASH</td>
                       <td className="rt-brk-name">Uninvested cash</td>
                       <td className="rt-amt">—</td>
                       <td className="rt-amt">—</td>
-                      <td className="rt-amt rt-total-amt">{fmtCur(brkCash)}</td>
-                      <td className="rt-amt">{brkTotal > 0 ? ((brkCash / brkTotal) * 100).toFixed(1) + '%' : '—'}</td>
+                      <td className="rt-amt rt-total-amt">{fmtCur(brkView.cash)}</td>
+                      <td className="rt-amt">{brkView.total > 0 ? ((brkView.cash / brkView.total) * 100).toFixed(1) + '%' : '—'}</td>
                       <td className="rt-col-actions"></td>
                     </tr>
                   )}
-                  {brkHoldingsWithValues.map(h => {
+                  {brkView.holdings.map(h => {
                     const isEditing = brkEditId === h.id
                     return (
                       <tr key={h.id} className={isEditing ? 'rt-row-editing' : ''}>
@@ -1437,12 +1493,12 @@ export function Retirement() {
                         </td>
                         <td className="rt-amt rt-total-amt">{h.value != null ? fmtCur(h.value) : '—'}</td>
                         <td className="rt-amt">
-                          {h.value != null && brkTotal > 0
-                            ? ((h.value / brkTotal) * 100).toFixed(1) + '%'
+                          {h.value != null && brkView.total > 0
+                            ? ((h.value / brkView.total) * 100).toFixed(1) + '%'
                             : '—'}
                         </td>
                         <td className="rt-col-actions">
-                          {isEditing ? (
+                          {brkReadOnly ? null : isEditing ? (
                             <>
                               <button className="rt-action-save" onClick={() => saveHolding(h.id)} title="Save">✓</button>
                               <button className="rt-action-cancel" onClick={() => setBrkEditId(null)} title="Cancel">✕</button>
@@ -1458,11 +1514,11 @@ export function Retirement() {
                     )
                   })}
                 </tbody>
-                {brkTotal > 0 && (
+                {brkView.total > 0 && (
                   <tfoot>
                     <tr className="rt-tfoot-row">
                       <td colSpan={4}>Total</td>
-                      <td className="rt-amt rt-total-amt">{fmtCur(brkTotal)}</td>
+                      <td className="rt-amt rt-total-amt">{fmtCur(brkView.total)}</td>
                       <td></td><td></td>
                     </tr>
                   </tfoot>
@@ -1473,8 +1529,8 @@ export function Retirement() {
         ) : (
           <div className="rt-empty">
             <div className="rt-empty-icon">📊</div>
-            <div className="rt-empty-title">No positions added yet</div>
-            <div className="rt-empty-sub">Enter a ticker and your share count above to track your brokerage holdings.</div>
+            <div className="rt-empty-title">{brkReadOnly ? `No positions on ${fmtDate(brkViewDate)}` : 'No positions added yet'}</div>
+            <div className="rt-empty-sub">{brkReadOnly ? 'Nothing was held on this date according to your change history.' : 'Enter a ticker and your share count above to track your brokerage holdings.'}</div>
           </div>
         )}
 
@@ -1487,14 +1543,14 @@ export function Retirement() {
             <div className="rt-table-scroll">
               <table className="rt-table">
                 <thead>
-                  <tr><th>Date</th><th>Item</th><th>Change</th></tr>
+                  <tr><th>Date</th><th>Item</th><th>Change</th><th className="rt-col-actions"></th></tr>
                 </thead>
                 <tbody>
                   {[...brokerage.history].reverse().map((h, i) => (
                     <tr key={`${h.date}-${h.ticker ?? 'CASH'}-${i}`}>
                       <td>
-                        <input className="rt-edit-inp" type="date" max={localISODate()} value={h.date}
-                          aria-label={`Date of ${h.ticker ?? 'cash'} change`}
+                        <input className="rt-edit-inp" type="date" max={brkToday} value={h.date}
+                          aria-label={`Date of ${h.ticker ?? 'cash'} change`} disabled={brkReadOnly}
                           onChange={e => setHistoryDate(h, e.target.value)} />
                       </td>
                       <td className="rt-brk-ticker">{h.ticker ?? 'CASH'}</td>
@@ -1502,6 +1558,12 @@ export function Retirement() {
                         {h.ticker
                           ? `${h.shares > 0 ? '+' : ''}${h.shares.toLocaleString(undefined, { maximumFractionDigits: 6 })} shares`
                           : `${h.cash > 0 ? '+' : ''}${fmtCur(h.cash)}`}
+                      </td>
+                      <td className="rt-col-actions">
+                        {!brkReadOnly && (
+                          <button className="rt-action-del" onClick={() => deleteHistoryEntry(h)}
+                            title="Delete and undo this change" aria-label={`Delete ${h.ticker ?? 'cash'} change from ${fmtDate(h.date)}`}>✕</button>
+                        )}
                       </td>
                     </tr>
                   ))}

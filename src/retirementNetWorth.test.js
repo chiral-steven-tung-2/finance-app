@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { NET_WORTH_RANGES, getDailyNetWorth, getNetWorthEvents, getNetWorthRange, getRangeStart, recordBrokerageChange } from './retirementNetWorth.js'
+import { NET_WORTH_RANGES, getBrokerageAsOf, getDailyNetWorth, getLowOnOrBefore, getNetWorthEvents, getNetWorthRange, getRangeStart, recordBrokerageChange } from './retirementNetWorth.js'
 
 const days = ['2026-11-02', '2026-11-03', '2026-11-16', '2026-12-01', '2026-12-15']
 const flatLows = low => days.map(date => ({ date, low }))
@@ -83,6 +83,25 @@ test('brokerage changes are logged as merged diffs and only count from their dat
   assert.deepEqual(getDailyNetWorth(events, { BRK: flatLows(10), NEW: flatLows(2) }).map(p => p.netWorth), [
     120, 120, 129, 144, 144,
   ])
+})
+
+test('brokerage snapshots subtract later changes and price at the prior trading day low', () => {
+  const brokerage = {
+    holdings: [{ id: 'a', ticker: 'AAA', shares: 5 }],
+    cash: 80,
+    history: [
+      { date: '2026-12-01', ticker: 'AAA', shares: 2 },
+      { date: '2026-12-01', ticker: 'GONE', shares: -3 },
+      { date: '2026-12-10', cash: 30 },
+    ],
+  }
+  assert.deepEqual(getBrokerageAsOf(brokerage, '2026-11-30'), {
+    holdings: [{ id: 'a', ticker: 'AAA', shares: 3 }, { id: 'past-GONE', ticker: 'GONE', shares: 3 }], cash: 50,
+  })
+  assert.deepEqual(getBrokerageAsOf(brokerage, '2026-12-10'), { holdings: [{ id: 'a', ticker: 'AAA', shares: 5 }], cash: 80 })
+  const lows = [{ date: '2026-12-11', low: 9 }, { date: '2026-12-14', low: null }, { date: '2026-12-15', low: 11 }]
+  assert.deepEqual(getLowOnOrBefore(lows, '2026-12-14'), { date: '2026-12-11', low: 9 })
+  assert.equal(getLowOnOrBefore(lows, '2026-12-10'), null)
 })
 
 test('ranges use calendar windows and total the daily changes shown, skipping gaps', () => {

@@ -83,6 +83,9 @@ lows at different times. Sessions without complete prices are left as gaps.
 The Brokerage tab logs each share and cash change as a dated diff
 (`brokerage.history`), merging same-day changes and dropping ones that net to
 zero. Past values are rebuilt from today's holdings minus later diffs, so
-positions held before tracking started count on every session. Changes use the
-"Record changes as of" date, and each logged change's date can be corrected in
-Change History.
+positions held before tracking started count on every session. Changes are
+always logged on today's date; to backdate one, edit its date in Change History.
+Picking a past date in "Show brokerage as of" shows a read-only snapshot of
+holdings and cash for that day, priced at the low of that session (or the prior
+trading day on weekends and holidays). Deleting a Change History entry also
+undoes it in the current holdings or cash, so a mistyped edit is fully reverted.
