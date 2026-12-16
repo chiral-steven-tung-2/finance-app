@@ -3,7 +3,7 @@ import {
   XAxis, YAxis, Tooltip, Legend, ReferenceLine,
 } from 'recharts'
 import { ChartView } from './ChartView'
-import { DAILY_CHANGE_SESSIONS, getDailyNetWorthChanges, getStockPositions } from './retirementNetWorth'
+import { HISTORY_DAYS, NET_WORTH_RANGES, getDailyNetWorth, getNetWorthEvents, getNetWorthRange, getRangeStart } from './retirementNetWorth'
 
 const STORAGE_KEY = 'finance-retirement-v1'
 
@@ -26,7 +26,6 @@ function load() {
         hsaLimit:           raw.settings?.hsaLimit           ?? null,
         k401Limit:          raw.settings?.k401Limit          ?? null,
         hsaEmployerAnnual:  raw.settings?.hsaEmployerAnnual  ?? 2000,
-        hsaEmployeeLimit:   raw.settings?.hsaEmployeeLimit   ?? 2400,
       },
       espp: {
         ticker:        raw.espp?.ticker        ?? 'MSFT',
@@ -59,7 +58,7 @@ function load() {
   } catch {
     return {
       entries: [],
-      settings: { hsaType: 'individual', catchUp: false, hsaLimit: null, k401Limit: null, hsaEmployerAnnual: 2000, hsaEmployeeLimit: 2400 },
+      settings: { hsaType: 'individual', catchUp: false, hsaLimit: null, k401Limit: null, hsaEmployerAnnual: 2000 },
       espp: { ticker: 'MSFT', discountPct: 10, contributions: [], purchases: [] },
       brokerage: { holdings: [], cash: 0 },
       rsu: { ticker: 'MSFT', grants: [] },
@@ -81,8 +80,8 @@ function fmtDate(iso) {
 function todayISO() { return new Date().toISOString().slice(0, 10) }
 function getYear(e) { return parseInt(e.date.slice(0, 4), 10) }
 
-function DailyNetWorthChart({ positions, fixedBalance }) {
-  const tickerKey = JSON.stringify([...positions.keys()].sort())
+function DailyNetWorthChart({ events }) {
+  const tickerKey = JSON.stringify([...new Set(events.holdings.map(h => h.ticker))].sort())
   const [history, setHistory] = useState(null)
 
   useEffect(() => {
@@ -90,7 +89,7 @@ function DailyNetWorthChart({ positions, fixedBalance }) {
     if (!tickers.length) return
     const controller = new AbortController()
     Promise.all(tickers.map(async ticker => {
-      const response = await fetch(`/api/stock-history/${encodeURIComponent(ticker)}`, { signal: controller.signal })
+      const response = await fetch(`/api/stock-history/${encodeURIComponent(ticker)}?days=${HISTORY_DAYS}`, { signal: controller.signal })
       const data = await response.json()
       if (!response.ok || !Array.isArray(data.dailyLows)) {
         throw new Error(data.error || `No daily lows returned for ${ticker}`)
@@ -105,29 +104,71 @@ function DailyNetWorthChart({ positions, fixedBalance }) {
   }, [tickerKey])
 
   const current = history?.tickerKey === tickerKey ? history : null
-  const data = current?.lows ? getDailyNetWorthChanges(positions, current.lows, fixedBalance) : []
-  const hasChanges = data.some(point => point.change !== null)
+  const allPoints = current?.lows ? getDailyNetWorth(events, current.lows) : []
+  const [rangeKey, setRangeKey] = useState('30d')
+  const range = NET_WORTH_RANGES.find(r => r.key === rangeKey)
+  const now = new Date()
+  const localToday = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+  const { points: data, total, hasGaps } = getNetWorthRange(allPoints, range, localToday)
+  const hasChanges = total !== null
+  const hasNetWorth = data.some(point => point.netWorth !== null)
+  const longRange = !range.days
+  const xAxis = (
+    <XAxis dataKey="date" tick={{ fontSize: 11 }} tickLine={false} axisLine={false}
+      tickFormatter={date => longRange ? `${date.slice(5, 7)}/${date.slice(2, 4)}` : date.slice(5)} interval="preserveStartEnd" minTickGap={24} />
+  )
 
   return (
     <section className="rt-nw-history" aria-labelledby="rt-daily-change">
-      <h2 id="rt-daily-change" className="rt-projection-title">Daily Net Worth Change</h2>
+      <div className="rt-nw-history-head">
+        <h2 id="rt-daily-change" className="rt-projection-title">Daily Net Worth</h2>
+        <div className="sk-range-tabs" role="group" aria-label="Net worth date range">
+          {NET_WORTH_RANGES.map(r => (
+            <button key={r.key} type="button" className={`sk-range-tab${rangeKey === r.key ? ' active' : ''}`}
+              aria-pressed={rangeKey === r.key} aria-label={r.name} onClick={() => setRangeKey(r.key)}>{r.label}</button>
+          ))}
+        </div>
+      </div>
       <p className="rt-projection-sub">
-        Up to {DAILY_CHANGE_SESSIONS} trading sessions. Compares each session&apos;s ESPP and brokerage stock lows
-        with the prior session&apos;s lows, using today&apos;s shares and other balances. Stocks may hit their lows at different times.
+        Trading sessions in the last {range.name}, valuing ESPP and brokerage stock at each session&apos;s lows.
+        HSA, 401k, HYSA, ESPP withholding and ESPP purchases count only from their dates; brokerage holdings, brokerage
+        cash and the HYSA starting balance have no dates, so they count on every day. Stocks may hit their lows at different times.
       </p>
-      {!positions.size ? <p className="rt-projection-sub">Add ESPP or brokerage shares to see daily changes.</p>
+      {!events.holdings.length ? <p className="rt-projection-sub">Add ESPP or brokerage shares to see daily net worth.</p>
         : !current ? <p className="rt-projection-sub" role="status">Loading daily stock lows…</p>
         : current.error ? <p className="rt-projection-sub" role="alert">Could not load daily stock lows: {current.error}</p>
-        : !hasChanges ? <p className="rt-projection-sub">Daily changes need two consecutive sessions with lows for every holding.</p>
+        : !hasNetWorth ? <p className="rt-projection-sub">No sessions in the last {range.name} have lows for every holding.</p>
         : <>
-          {data.some(point => point.change === null) && (
-            <p className="rt-projection-sub">Gaps indicate missing lows for one or more holdings in that or the prior session.</p>
+          {data.some(point => point.netWorth === null) && (
+            <p className="rt-projection-sub">Gaps indicate missing lows for one or more holdings.</p>
           )}
+          {allPoints[0].date > getRangeStart(range, localToday) && (
+            <p className="rt-projection-sub" role="note">
+              Stock price history only goes back to {fmtDate(allPoints[0].date)}, so this view covers less than {range.name}.
+            </p>
+          )}
+          <h3 className="rt-nw-history-sub">Total net worth</h3>
+          <ChartView label="Daily total net worth" data={data}
+            series={[{ dataKey: 'netWorth', name: 'Est. net worth', color: '#22c55e', type: 'linear' }]}>
+            {xAxis}
+            <YAxis width={84} tick={{ fontSize: 11 }} tickLine={false} axisLine={false}
+              domain={['auto', 'auto']} tickFormatter={fmtCur} />
+            <Tooltip formatter={value => [fmtCur(value), 'Est. net worth']} labelFormatter={fmtDate} />
+          </ChartView>
+          <div className="rt-nw-history-head">
+            <h3 className="rt-nw-history-sub">Daily change</h3>
+            {hasChanges && (
+              <div className="rt-nw-change-total">
+                <span>Total change ({range.name}){hasGaps ? ', excluding gaps' : ''}</span>
+                <strong className={total >= 0 ? 'up' : 'down'}>{total > 0 ? '+' : ''}{fmtCur(total)}</strong>
+              </div>
+            )}
+          </div>
+          {!hasChanges ? <p className="rt-projection-sub">Daily changes need two consecutive sessions with lows for every holding.</p> : (
           <ChartView label="Daily net worth change" data={data} defaultView="bar"
             series={[{ dataKey: 'change', name: 'Daily change', color: '#818cf8', type: 'linear' }]}>
-            <XAxis dataKey="date" tick={{ fontSize: 11 }} tickLine={false} axisLine={false}
-              tickFormatter={date => date.slice(5)} interval="preserveStartEnd" />
-            <YAxis width={76} tick={{ fontSize: 11 }} tickLine={false} axisLine={false}
+            {xAxis}
+            <YAxis width={84} tick={{ fontSize: 11 }} tickLine={false} axisLine={false}
               tickFormatter={fmtCur} />
             <ReferenceLine y={0} stroke="var(--border)" />
             <Tooltip formatter={value => [fmtCur(value), 'Daily change']}
@@ -136,6 +177,7 @@ function DailyNetWorthChart({ positions, fixedBalance }) {
                 return netWorth == null ? fmtDate(date) : `${fmtDate(date)} · Est. net worth: ${fmtCur(netWorth)}`
               }} />
           </ChartView>
+          )}
         </>}
     </section>
   )
@@ -244,8 +286,6 @@ export function Retirement() {
     const known = KNOWN_LIMITS[year] ?? KNOWN_LIMITS[LATEST_LIMIT_YEAR]
     return {
       hsa:          settings.hsaLimit  ?? (settings.hsaType === 'family' ? known.hsaFam : known.hsaInd),
-      hsaEmployee:  settings.hsaEmployeeLimit,
-      hsaEmployer:  settings.hsaEmployerAnnual,
       k401:         settings.k401Limit ?? (known.k401 + (settings.catchUp ? known.catchUp : 0)),
       knownYear:    year in KNOWN_LIMITS,
       catchUp:      known.catchUp,
@@ -286,12 +326,13 @@ export function Retirement() {
   const avgK401Emp   = n ? totals.k401Emp   / n : 0
   const avgK401Match = n ? totals.k401Match / n : 0
 
-  // HSA: employee capped at hsaEmployeeLimit; employer projected from actual logged match avg.
+  // HSA: the IRS limit covers employee + employer combined; your room is what employer contributions leave.
   const hsaCurrent      = totals.hsaEmp + totals.hsaMatch
-  const hsaEmpProjected = Math.min(totals.hsaEmp + avgHsaEmp * payPeriodsLeft, limits.hsaEmployee)
   const hsaMatchProj    = totals.hsaMatch + avgHsaMatch * payPeriodsLeft
+  const hsaEmpCap       = Math.max(totals.hsaEmp, limits.hsa - hsaMatchProj)
+  const hsaEmpProjected = Math.min(totals.hsaEmp + avgHsaEmp * payPeriodsLeft, hsaEmpCap)
   const hsaProjected    = hsaEmpProjected + hsaMatchProj
-  const hsaCapped       = hsaEmpProjected >= limits.hsaEmployee && payPeriodsLeft > 0
+  const hsaCapped       = hsaProjected >= limits.hsa && payPeriodsLeft > 0
 
   // 401k: IRS limit is on employee contributions only.
   const k401EmpRemaining      = Math.max(0, limits.k401 - totals.k401Emp)
@@ -314,8 +355,8 @@ export function Retirement() {
     return new Date(iso + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
   }
 
-  const hsaPeriodsToLimit  = avgHsaEmp > 0
-    ? Math.ceil(Math.max(0, limits.hsaEmployee - totals.hsaEmp) / avgHsaEmp) : null
+  const hsaPeriodsToLimit  = perPeriodHsa > 0
+    ? Math.ceil(Math.max(0, limits.hsa - hsaCurrent) / perPeriodHsa) : null
   const k401PeriodsToLimit = avgK401Emp > 0
     ? Math.ceil(Math.max(0, limits.k401 - totals.k401Emp) / avgK401Emp) : null
 
@@ -561,7 +602,10 @@ export function Retirement() {
 
   const fixedNetWorth = hysaBalance + allTimeTotals.hsa + allTimeTotals.k401 + esppDerived.currentQTotal + brkCash
   const totalNetWorth = fixedNetWorth + (esppValue ?? 0) + brkInvestedTotal
-  const netWorthPositions = getStockPositions(brokerage.holdings, espp.ticker, esppDerived.totalShares)
+  const netWorthEvents = useMemo(
+    () => getNetWorthEvents({ entries, hysa, espp, brokerage }),
+    [entries, hysa, espp, brokerage],
+  )
   const annualProjectedContributions = projection.hsaAnnual + projection.k401Annual + projection.esppAnnual + projection.brokerageAnnual + projection.hysaAnnual
   const projectedContributionNetWorth = totalNetWorth + annualProjectedContributions * projection.years
 
@@ -651,7 +695,7 @@ export function Retirement() {
             </div>
           </div>
         </div>
-        <DailyNetWorthChart positions={netWorthPositions} fixedBalance={fixedNetWorth} />
+        <DailyNetWorthChart events={netWorthEvents} />
         <div className="rt-projection">
           <div className="rt-projection-header">
             <div>
@@ -739,10 +783,10 @@ export function Retirement() {
                 </div>
               </div>
               <div className="rt-settings-field">
-                <label className="rt-settings-lbl">Your HSA limit / year</label>
+                <label className="rt-settings-lbl">Override HSA Limit (you + employer) {!limits.knownYear && <span className="rt-settings-hint">(unknown year)</span>}</label>
                 <input className="rt-settings-inp" type="number" min="0" step="50"
-                  placeholder="2400" value={settings.hsaEmployeeLimit ?? ''}
-                  onChange={e => updateSettings({ hsaEmployeeLimit: parseFloat(e.target.value) || 2400 })} />
+                  placeholder={`${limits.hsa} (IRS default)`} value={settings.hsaLimit ?? ''}
+                  onChange={e => updateSettings({ hsaLimit: e.target.value ? parseFloat(e.target.value) : null })} />
               </div>
               <div className="rt-settings-field">
                 <label className="rt-settings-lbl">Employer HSA / year</label>
@@ -757,7 +801,7 @@ export function Retirement() {
                   onChange={e => updateSettings({ k401Limit: e.target.value ? parseFloat(e.target.value) : null })} />
               </div>
             </div>
-            <div className="rt-settings-note">Employer HSA is split evenly across 24 pay periods and added automatically. 401k limit is employee elective deferral only.</div>
+            <div className="rt-settings-note">The HSA limit is the IRS cap on your and your employer&apos;s contributions combined. Employer HSA / year only sets the suggested employer amount shown when logging a pay period. 401k limit is employee elective deferral only.</div>
           </div>
         )}
 
@@ -774,21 +818,21 @@ export function Retirement() {
             </div>
             <div className="rt-card-rows">
               <div className="rt-card-row"><span>Your contributions</span><strong>{fmtCur(totals.hsaEmp)}</strong></div>
-              <div className="rt-card-row"><span>Employer (auto, {fmtCur(limits.hsaEmployer)}/yr)</span><strong>{fmtCur(totals.hsaMatch)}</strong></div>
-              {payPeriodsLeft > 0 && avgHsaEmp > 0 && (
+              <div className="rt-card-row"><span>Employer contributions</span><strong>{fmtCur(totals.hsaMatch)}</strong></div>
+              {payPeriodsLeft > 0 && perPeriodHsa > 0 && (
                 <div className="rt-card-row rt-card-proj">
-                  <span>Projected year-end{hsaCapped ? ' (your limit)' : ''}</span>
+                  <span>Projected year-end{hsaProjected > limits.hsa + 0.005 ? ' (over limit)' : hsaCapped ? ' (limit)' : ''}</span>
                   <strong>{fmtCur(hsaProjected)}</strong>
                 </div>
               )}
               {hsaLimitDate && (
                 <div className="rt-card-row rt-limit-date-row">
-                  <span>Your limit reached ~</span>
+                  <span>Limit reached ~</span>
                   <strong className="rt-limit-date">{hsaLimitDate}</strong>
                 </div>
               )}
             </div>
-            <LimitBar value={totals.hsaEmp} limit={limits.hsaEmployee} label={`Your limit: ${fmtCur(limits.hsaEmployee)}/yr`} />
+            <LimitBar value={hsaCurrent} limit={limits.hsa} label={`IRS limit (you + employer): ${fmtCur(limits.hsa)}`} />
           </div>
 
           <div className="rt-summary-card rt-k401">

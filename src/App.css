@@ -5713,6 +5713,12 @@
 .rt-nw-history h2 { margin: 0; }
 .rt-nw-history p { margin: 4px 0 0; }
 .rt-nw-history .chart-view { margin-top: 12px; }
+.rt-nw-history-sub { margin: 16px 0 0; color: var(--text-h); font-size: 0.8rem; font-weight: 600; }
+.rt-nw-history-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.rt-nw-change-total { display: flex; align-items: baseline; gap: 8px; color: var(--text-muted); font-size: 0.75rem; }
+.rt-nw-change-total strong { font-size: 1rem; font-variant-numeric: tabular-nums; }
+.rt-nw-change-total .up { color: #16a34a; }
+.rt-nw-change-total .down { color: #dc2626; }
 .rt-projection-result { display: flex; flex-direction: column; align-items: flex-end; flex-shrink: 0; }
 .rt-projection-result > span { color: var(--text-muted); font-size: 0.7rem; font-weight: 600; text-transform: uppercase; }
 .rt-projection-result strong { color: var(--text-h); font-size: 1.35rem; font-variant-numeric: tabular-nums; }

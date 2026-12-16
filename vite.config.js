@@ -2,7 +2,7 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import fs from 'fs'
 import path from 'path'
-import { DAILY_CHANGE_SESSIONS } from './src/retirementNetWorth.js'
+import { HISTORY_DAYS } from './src/retirementNetWorth.js'
 
 function parseLine(line) {
   const result = []
@@ -278,8 +278,9 @@ async function getYahooCrumb() {
 // ─── Daily history ─────────────────────────────────────────
 const dailyCache = new Map()
 
-async function fetchDailyHistory(ticker) {
-  const hit = dailyCache.get(ticker)
+async function fetchDailyHistory(ticker, days) {
+  const cacheKey = `${ticker}:${days}`
+  const hit = dailyCache.get(cacheKey)
   if (hit && Date.now() - hit.ts < CACHE_TTL) return hit.data
 
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}?interval=1d&range=5y`
@@ -324,13 +325,14 @@ async function fetchDailyHistory(ticker) {
     timeZone: result.meta?.exchangeTimezoneName ?? 'UTC',
     year: 'numeric', month: '2-digit', day: '2-digit',
   })
-  const start = Math.max(0, timestamps.length - DAILY_CHANGE_SESSIONS - 1)
-  const dailyLows = timestamps.slice(start).map((ts, i) => {
-    const low = q.low?.[start + i]
-    return {
+  const historyStart = Date.now() / 1000 - days * 86400
+  const dailyLows = timestamps.flatMap((ts, i) => {
+    if (ts < historyStart) return []
+    const low = q.low?.[i]
+    return [{
       date: exchangeDate.format(ts * 1000),
       low: Number.isFinite(low) && low > 0 ? low : null,
-    }
+    }]
   })
 
   const data = {
@@ -338,7 +340,7 @@ async function fetchDailyHistory(ticker) {
     monthStats: Array.from({ length: 12 }, (_, m) => stats(monthBuckets[m], MON[m])),
     dailyLows,
   }
-  dailyCache.set(ticker, { data, ts: Date.now() })
+  dailyCache.set(cacheKey, { data, ts: Date.now() })
   return data
 }
 
@@ -505,7 +507,9 @@ function stockAPIPlugin() {
           res.end(JSON.stringify({ error: 'Invalid ticker' })); return
         }
         try {
-          const data = await fetchDailyHistory(ticker)
+          const requestedDays = Number(new URLSearchParams(req.url.split('?')[1] ?? '').get('days'))
+          const days = Number.isInteger(requestedDays) && requestedDays > 0 ? Math.min(requestedDays, 1825) : HISTORY_DAYS
+          const data = await fetchDailyHistory(ticker, days)
           res.setHeader('Content-Type', 'application/json')
           res.setHeader('Cache-Control', 'max-age=3600')
           res.end(JSON.stringify(data))

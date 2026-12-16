@@ -71,9 +71,13 @@ last recorded purchase is counted; earlier withholding is excluded to avoid
 counting it again alongside purchased shares. Pending withholding is included
 even when the stock price is unavailable.
 
-Daily Net Worth Change compares each of the most recent 30 trading sessions
-with the previous session, using the daily low for each ESPP and brokerage
-holding. It uses current share counts and holds other balances fixed, so it
-estimates stock-driven changes rather than reconstructing historical balances.
-Individual stocks may hit their lows at different times. Sessions without
-complete prices are not used to calculate a change.
+Daily Net Worth shows the estimated total net worth and its daily change over
+the last 7 days, 2 weeks, 30 days, 3 months, 6 months or 1 year, using the
+daily low for each ESPP and brokerage holding. The total change for the selected
+range sums the daily changes shown, skipping sessions with missing prices.
+HSA and 401k pay periods, HYSA transactions, ESPP
+withholding and ESPP purchases count only from their recorded dates, so a
+session's total excludes later contributions. Brokerage holdings, brokerage
+cash and the HYSA starting balance have no dates and use today's values for
+every session. Individual stocks may hit their lows at different times.
+Sessions without complete prices are left as gaps.

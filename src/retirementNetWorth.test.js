@@ -1,48 +1,83 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { getDailyNetWorthChanges, getStockPositions } from './retirementNetWorth.js'
+import { NET_WORTH_RANGES, getDailyNetWorth, getNetWorthEvents, getNetWorthRange, getRangeStart } from './retirementNetWorth.js'
 
-test('weights lows by current ESPP and brokerage shares, comparing against the prior trading session', () => {
-  const positions = getStockPositions([
-    { ticker: 'AAA', shares: 2 },
-    { ticker: 'BBB', shares: 4 },
-    { ticker: 'ZZZ', shares: 0 },
-  ], 'AAA', 1.5)
-  const histories = {
-    AAA: [{ date: '2026-12-14', low: 12 }, { date: '2026-12-11', low: 10 }],
-    BBB: [{ date: '2026-12-11', low: 20 }, { date: '2026-12-14', low: 18 }],
-  }
-  assert.deepEqual(getDailyNetWorthChanges(positions, histories, 1000), [
-    { date: '2026-12-14', netWorth: 1114, change: -1 },
+const days = ['2026-11-02', '2026-11-03', '2026-11-16', '2026-12-01', '2026-12-15']
+const flatLows = low => days.map(date => ({ date, low }))
+const empty = {
+  entries: [], hysa: { startingBalance: 0, transactions: [] },
+  espp: { ticker: 'ESP', contributions: [], purchases: [] },
+  brokerage: { holdings: [{ ticker: 'BRK', shares: 1 }], cash: 0 },
+}
+
+test('HSA, 401k and HYSA activity counts only on and after its date', () => {
+  const events = getNetWorthEvents({
+    ...empty,
+    entries: [
+      { date: '2026-11-15', hsaEmp: 100, hsaMatch: 10, k401Emp: 200, k401Match: 20 },
+      { date: '2026-11-30', hsaEmp: 100, hsaMatch: 10, k401Emp: 200, k401Match: 20 },
+      { date: '2026-12-15', hsaEmp: 100, hsaMatch: 10, k401Emp: 200, k401Match: 20 },
+    ],
+    hysa: { startingBalance: 1000, transactions: [
+      { date: '2026-11-03', type: 'contribution', amount: 50 },
+      { date: '2026-12-01', type: 'withdrawal', amount: 30 },
+    ] },
+    brokerage: { holdings: [{ ticker: 'BRK', shares: 2 }], cash: 5 },
+  })
+  assert.deepEqual(getDailyNetWorth(events, { BRK: flatLows(10) }).map(p => [p.date, p.netWorth, p.change]), [
+    ['2026-11-02', 1025, null],
+    ['2026-11-03', 1075, 50],
+    ['2026-11-16', 1405, 330],
+    ['2026-12-01', 1705, 300],
+    ['2026-12-15', 2035, 330],
   ])
 })
 
-test('missing lows break the comparison instead of producing partial totals or multi-session changes', () => {
-  const dates = ['2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11']
-  const positions = new Map([['AAA', 1], ['BBB', 2]])
-  const histories = {
-    AAA: dates.map((date, index) => ({ date, low: 10 + index })),
-    BBB: [{ date: dates[0], low: 20 }, { date: dates[2], low: null },
-      { date: dates[3], low: 23 }, { date: dates[4], low: 25 }],
-  }
-  assert.deepEqual(getDailyNetWorthChanges(positions, histories, 50), [
-    { date: dates[1], netWorth: null, change: null },
-    { date: dates[2], netWorth: null, change: null },
-    { date: dates[3], netWorth: 109, change: null },
-    { date: dates[4], netWorth: 114, change: 5 },
+test('ESPP withholding counts until a purchase converts it into shares', () => {
+  const events = getNetWorthEvents({
+    ...empty,
+    espp: {
+      ticker: 'ESP',
+      contributions: [{ date: '2026-11-03', amount: 300 }, { date: '2026-11-16', amount: 300 }, { date: '2026-12-15', amount: 100 }],
+      purchases: [{ date: '2026-12-01', shares: 6 }],
+    },
+  })
+  assert.deepEqual(getDailyNetWorth(events, { BRK: flatLows(10), ESP: flatLows(100) }).map(p => p.netWorth), [
+    10, 310, 610, 610, 710,
   ])
 })
 
-test('shows at most 30 daily changes and keeps the prior low for the first visible session', () => {
-  const positions = new Map([['AAA', 2]])
+test('missing lows only matter for holdings owned that day and leave gaps', () => {
+  const events = getNetWorthEvents({
+    ...empty,
+    espp: { ticker: 'ESP', contributions: [], purchases: [{ date: '2026-12-01', shares: 1 }] },
+  })
   const histories = {
-    AAA: Array.from({ length: 40 }, (_, index) => ({
-      date: new Date(Date.UTC(2026, 0, index + 1)).toISOString().slice(0, 10),
-      low: index + 1,
-    })),
+    BRK: [...flatLows(10).slice(0, 3), { date: days[3], low: null }, { date: days[4], low: 10 }],
+    ESP: days.map(date => ({ date, low: date < '2026-12-01' ? null : 50 })),
   }
-  const changes = getDailyNetWorthChanges(positions, histories, 100)
-  assert.equal(changes.length, 30)
-  assert.deepEqual(changes[0], { date: '2026-01-11', netWorth: 122, change: 2 })
-  assert.deepEqual(changes.at(-1), { date: '2026-02-09', netWorth: 180, change: 2 })
+  assert.deepEqual(getDailyNetWorth(events, histories).map(p => [p.netWorth, p.change]), [
+    [10, null], [10, 0], [10, 0], [null, null], [60, null],
+  ])
+})
+
+test('ranges use calendar windows and total the daily changes shown, skipping gaps', () => {
+  const points = [
+    { date: '2025-12-15', netWorth: 100, change: null },
+    { date: '2025-12-16', netWorth: 110, change: 10 },
+    { date: '2026-06-16', netWorth: 150, change: 40 },
+    { date: '2026-12-07', netWorth: 170, change: 20 },
+    { date: '2026-12-08', netWorth: null, change: null },
+    { date: '2026-12-09', netWorth: 175, change: null },
+    { date: '2026-12-15', netWorth: 165, change: -10 },
+  ]
+  const totals = Object.fromEntries(NET_WORTH_RANGES.map(range => {
+    const { points: visible, total, hasGaps } = getNetWorthRange(points, range, '2026-12-15')
+    return [range.key, [visible.length, total, hasGaps]]
+  }))
+  assert.deepEqual(totals, {
+    '7d': [2, -10, true], '2w': [4, 10, true], '30d': [4, 10, true],
+    '3m': [4, 10, true], '6m': [5, 50, true], '1y': [6, 60, true],
+  })
+  assert.equal(getRangeStart({ months: 3 }, '2026-05-31'), '2026-02-28')
 })
