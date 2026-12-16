@@ -29,11 +29,17 @@ export function getNetWorthRange(points, range, today) {
 }
 
 const isActive = (date, session) => date == null || date <= session
+const EPSILON = 1e-9
+const sumOf = (items, key) => items.reduce((sum, item) => sum + (Number(item[key]) || 0), 0)
 
-// Items with a null date (brokerage holdings/cash, HYSA starting balance) count on every session.
+// Items with a null date (pre-tracking brokerage values, HYSA starting balance) count on every session.
 export function getNetWorthEvents({ entries, hysa, espp, brokerage }) {
+  const brokerageCash = Math.max(0, Number(brokerage.cash) || 0)
+  const history = brokerage.history ?? []
+  const cashChanges = history.filter(h => h.cash != null)
   const balances = [
-    { date: null, amount: (Number(hysa.startingBalance) || 0) + Math.max(0, Number(brokerage.cash) || 0) },
+    { date: null, amount: (Number(hysa.startingBalance) || 0) + brokerageCash - sumOf(cashChanges, 'cash') },
+    ...cashChanges.map(h => ({ date: h.date, amount: h.cash })),
     ...entries.map(e => ({ date: e.date, amount: (e.hsaEmp || 0) + (e.hsaMatch || 0) + (e.k401Emp || 0) + (e.k401Match || 0) })),
     ...hysa.transactions.map(t => ({ date: t.date, amount: t.type === 'contribution' ? t.amount : -t.amount })),
     ...espp.contributions.map(c => ({ date: c.date, amount: c.amount })),
@@ -48,12 +54,41 @@ export function getNetWorthEvents({ entries, hysa, espp, brokerage }) {
     previousPurchase = purchase.date
   }
 
+  // Today's brokerage values minus every logged change gives the untracked starting point.
+  const shareChanges = history.filter(h => h.ticker)
+  const brokerageTickers = new Set([...brokerage.holdings, ...shareChanges].map(h => h.ticker))
   const holdings = [
-    ...brokerage.holdings.map(h => ({ date: null, ticker: h.ticker, shares: h.shares })),
+    ...[...brokerageTickers].flatMap(ticker => {
+      const changes = shareChanges.filter(h => h.ticker === ticker)
+      const current = sumOf(brokerage.holdings.filter(h => h.ticker === ticker), 'shares')
+      return [
+        { date: null, ticker, shares: current - sumOf(changes, 'shares') },
+        ...changes.map(h => ({ date: h.date, ticker, shares: h.shares })),
+      ]
+    }),
     ...espp.purchases.map(p => ({ date: p.date, ticker: espp.ticker, shares: p.shares })),
-  ].filter(h => h.ticker && Number.isFinite(h.shares) && h.shares > 0)
+  ].filter(h => h.ticker && Number.isFinite(h.shares) && Math.abs(h.shares) > EPSILON)
 
   return { balances, holdings }
+}
+
+export function localISODate(date = new Date()) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+}
+
+// Stores only diffs, merging same-day changes to the same ticker (or cash) and dropping ones that net to zero.
+export function recordBrokerageChange(history = [], date, change) {
+  const key = change.ticker ? 'shares' : 'cash'
+  const delta = change.ticker ? change.shares : change.cash
+  if (!Number.isFinite(delta) || Math.abs(delta) < EPSILON) return history
+  const matches = h => h.date === date && (change.ticker ? h.ticker === change.ticker : h.cash != null)
+  const existing = history.find(matches)
+  const precision = key === 'cash' ? 100 : 1e6
+  const total = Math.round(((existing?.[key] ?? 0) + delta) * precision) / precision
+  const rest = history.filter(h => h !== existing)
+  if (Math.abs(total) < EPSILON) return rest
+  const entry = change.ticker ? { date, ticker: change.ticker, shares: total } : { date, cash: total }
+  return [...rest, entry].sort((a, b) => a.date.localeCompare(b.date))
 }
 
 export function getDailyNetWorth({ balances, holdings }, histories) {
@@ -70,7 +105,7 @@ export function getDailyNetWorth({ balances, holdings }, histories) {
     let netWorth = balances.reduce((sum, b) => isActive(b.date, date) ? sum + b.amount : sum, 0)
     for (const ticker of tickers) {
       const shares = holdings.reduce((sum, h) => h.ticker === ticker && isActive(h.date, date) ? sum + h.shares : sum, 0)
-      if (shares <= 0) continue
+      if (shares <= EPSILON) continue
       const low = lowsByTicker.get(ticker).get(date)
       if (!Number.isFinite(low) || low <= 0) {
         netWorth = null

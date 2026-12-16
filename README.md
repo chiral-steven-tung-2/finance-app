@@ -77,7 +77,12 @@ daily low for each ESPP and brokerage holding. The total change for the selected
 range sums the daily changes shown, skipping sessions with missing prices.
 HSA and 401k pay periods, HYSA transactions, ESPP
 withholding and ESPP purchases count only from their recorded dates, so a
-session's total excludes later contributions. Brokerage holdings, brokerage
-cash and the HYSA starting balance have no dates and use today's values for
-every session. Individual stocks may hit their lows at different times.
-Sessions without complete prices are left as gaps.
+session's total excludes later contributions. Individual stocks may hit their
+lows at different times. Sessions without complete prices are left as gaps.
+
+The Brokerage tab logs each share and cash change as a dated diff
+(`brokerage.history`), merging same-day changes and dropping ones that net to
+zero. Past values are rebuilt from today's holdings minus later diffs, so
+positions held before tracking started count on every session. Changes use the
+"Record changes as of" date, and each logged change's date can be corrected in
+Change History.

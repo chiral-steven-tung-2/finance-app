@@ -3,7 +3,7 @@ import {
   XAxis, YAxis, Tooltip, Legend, ReferenceLine,
 } from 'recharts'
 import { ChartView } from './ChartView'
-import { HISTORY_DAYS, NET_WORTH_RANGES, getDailyNetWorth, getNetWorthEvents, getNetWorthRange, getRangeStart } from './retirementNetWorth'
+import { HISTORY_DAYS, NET_WORTH_RANGES, getDailyNetWorth, getNetWorthEvents, getNetWorthRange, getRangeStart, localISODate, recordBrokerageChange } from './retirementNetWorth'
 
 const STORAGE_KEY = 'finance-retirement-v1'
 
@@ -36,6 +36,7 @@ function load() {
       brokerage: {
         holdings: raw.brokerage?.holdings ?? [],
         cash: Math.max(0, Number(raw.brokerage?.cash) || 0),
+        history: Array.isArray(raw.brokerage?.history) ? raw.brokerage.history : [],
       },
       rsu: {
         ticker: raw.rsu?.ticker ?? 'MSFT',
@@ -60,7 +61,7 @@ function load() {
       entries: [],
       settings: { hsaType: 'individual', catchUp: false, hsaLimit: null, k401Limit: null, hsaEmployerAnnual: 2000 },
       espp: { ticker: 'MSFT', discountPct: 10, contributions: [], purchases: [] },
-      brokerage: { holdings: [], cash: 0 },
+      brokerage: { holdings: [], cash: 0, history: [] },
       rsu: { ticker: 'MSFT', grants: [] },
       hysa: { startingBalance: 0, rate: '4.5', transactions: [] },
       projection: { years: 10, hsaAnnual: 0, k401Annual: 0, esppAnnual: 0, brokerageAnnual: 0, hysaAnnual: 0 },
@@ -131,8 +132,8 @@ function DailyNetWorthChart({ events }) {
       </div>
       <p className="rt-projection-sub">
         Trading sessions in the last {range.name}, valuing ESPP and brokerage stock at each session&apos;s lows.
-        HSA, 401k, HYSA, ESPP withholding and ESPP purchases count only from their dates; brokerage holdings, brokerage
-        cash and the HYSA starting balance have no dates, so they count on every day. Stocks may hit their lows at different times.
+        HSA, 401k, HYSA, ESPP and logged brokerage changes count only from their dates; brokerage positions and cash held
+        before change tracking started and the HYSA starting balance count on every day. Stocks may hit their lows at different times.
       </p>
       {!events.holdings.length ? <p className="rt-projection-sub">Add ESPP or brokerage shares to see daily net worth.</p>
         : !current ? <p className="rt-projection-sub" role="status">Loading daily stock lows…</p>
@@ -467,10 +468,23 @@ export function Retirement() {
   const [brkForm, setBrkForm] = useState({ ticker: '', shares: '' })
   const [brkEditId, setBrkEditId] = useState(null)
   const [brkEditShares, setBrkEditShares] = useState('')
+  const [brkChangeDate, setBrkChangeDate] = useState(localISODate)
 
-  function updateBrokerage(patch) {
-    const next = { ...state, brokerage: { ...brokerage, ...patch } }
+  function updateBrokerage(patch, changes = []) {
+    const history = changes.reduce((h, change) => recordBrokerageChange(h, brkChangeDate, change), patch.history ?? brokerage.history)
+    const next = { ...state, brokerage: { ...brokerage, ...patch, history } }
     setState(next); save(next)
+  }
+
+  function updateBrokerageCash(value) {
+    const cash = Math.max(0, parseFloat(value) || 0)
+    updateBrokerage({ cash }, [{ cash: cash - brkCash }])
+  }
+
+  function setHistoryDate(entry, date) {
+    if (!date) return
+    const history = brokerage.history.map(h => h === entry ? { ...h, date } : h).sort((a, b) => a.date.localeCompare(b.date))
+    updateBrokerage({ history })
   }
 
   function addHolding() {
@@ -481,19 +495,23 @@ export function Retirement() {
     const holdings = existing
       ? brokerage.holdings.map(h => h.ticker === ticker ? { ...h, shares: h.shares + shares } : h)
       : [...brokerage.holdings, { id: uid(), ticker, shares }]
-    updateBrokerage({ holdings })
+    updateBrokerage({ holdings }, [{ ticker, shares }])
     setBrkForm({ ticker: '', shares: '' })
   }
 
   function removeHolding(id) {
-    updateBrokerage({ holdings: brokerage.holdings.filter(h => h.id !== id) })
+    const holding = brokerage.holdings.find(h => h.id === id)
+    updateBrokerage({ holdings: brokerage.holdings.filter(h => h.id !== id) },
+      holding ? [{ ticker: holding.ticker, shares: -holding.shares }] : [])
     if (brkEditId === id) setBrkEditId(null)
   }
 
   function saveHolding(id) {
     const shares = parseFloat(brkEditShares)
     if (!shares || shares <= 0) return
-    updateBrokerage({ holdings: brokerage.holdings.map(h => h.id === id ? { ...h, shares } : h) })
+    const holding = brokerage.holdings.find(h => h.id === id)
+    updateBrokerage({ holdings: brokerage.holdings.map(h => h.id === id ? { ...h, shares } : h) },
+      holding ? [{ ticker: holding.ticker, shares: shares - holding.shares }] : [])
     setBrkEditId(null)
     setBrkEditShares('')
   }
@@ -1311,8 +1329,23 @@ export function Retirement() {
               <input id="brokerage-cash" className="rt-form-inp rt-inp-money" type="number" min="0" step="0.01"
                 value={brokerage.cash || ''}
                 placeholder="0.00"
-                onChange={e => updateBrokerage({ cash: Math.max(0, parseFloat(e.target.value) || 0) })} />
+                onChange={e => updateBrokerageCash(e.target.value)} />
             </div>
+          </div>
+        </div>
+
+        <div className="rt-form-wrap rt-brk-cash-wrap">
+          <div>
+            <div className="rt-form-title">Change Date</div>
+            <div className="rt-form-note">
+              Adding, editing or removing positions and changing cash are logged on this date, so past net worth
+              only includes them from then on. Positions held before change tracking started count on every day.
+            </div>
+          </div>
+          <div className="rt-form-field rt-brk-cash-field">
+            <label className="rt-form-lbl" htmlFor="brokerage-change-date">Record changes as of</label>
+            <input id="brokerage-change-date" className="rt-form-inp" type="date" max={localISODate()}
+              value={brkChangeDate} onChange={e => e.target.value && setBrkChangeDate(e.target.value)} />
           </div>
         </div>
 
@@ -1442,6 +1475,39 @@ export function Retirement() {
             <div className="rt-empty-icon">📊</div>
             <div className="rt-empty-title">No positions added yet</div>
             <div className="rt-empty-sub">Enter a ticker and your share count above to track your brokerage holdings.</div>
+          </div>
+        )}
+
+        {brokerage.history.length > 0 && (
+          <div className="rt-table-wrap">
+            <div className="rt-table-header-row">
+              <span className="rt-table-title">Change History</span>
+              <span className="rt-table-pace">{brokerage.history.length} change{brokerage.history.length !== 1 ? 's' : ''}</span>
+            </div>
+            <div className="rt-table-scroll">
+              <table className="rt-table">
+                <thead>
+                  <tr><th>Date</th><th>Item</th><th>Change</th></tr>
+                </thead>
+                <tbody>
+                  {[...brokerage.history].reverse().map((h, i) => (
+                    <tr key={`${h.date}-${h.ticker ?? 'CASH'}-${i}`}>
+                      <td>
+                        <input className="rt-edit-inp" type="date" max={localISODate()} value={h.date}
+                          aria-label={`Date of ${h.ticker ?? 'cash'} change`}
+                          onChange={e => setHistoryDate(h, e.target.value)} />
+                      </td>
+                      <td className="rt-brk-ticker">{h.ticker ?? 'CASH'}</td>
+                      <td className="rt-amt">
+                        {h.ticker
+                          ? `${h.shares > 0 ? '+' : ''}${h.shares.toLocaleString(undefined, { maximumFractionDigits: 6 })} shares`
+                          : `${h.cash > 0 ? '+' : ''}${fmtCur(h.cash)}`}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
       </>}

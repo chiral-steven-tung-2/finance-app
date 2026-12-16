@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { NET_WORTH_RANGES, getDailyNetWorth, getNetWorthEvents, getNetWorthRange, getRangeStart } from './retirementNetWorth.js'
+import { NET_WORTH_RANGES, getDailyNetWorth, getNetWorthEvents, getNetWorthRange, getRangeStart, recordBrokerageChange } from './retirementNetWorth.js'
 
 const days = ['2026-11-02', '2026-11-03', '2026-11-16', '2026-12-01', '2026-12-15']
 const flatLows = low => days.map(date => ({ date, low }))
@@ -58,6 +58,30 @@ test('missing lows only matter for holdings owned that day and leave gaps', () =
   }
   assert.deepEqual(getDailyNetWorth(events, histories).map(p => [p.netWorth, p.change]), [
     [10, null], [10, 0], [10, 0], [null, null], [60, null],
+  ])
+})
+
+test('brokerage changes are logged as merged diffs and only count from their dates', () => {
+  let history = []
+  history = recordBrokerageChange(history, '2026-11-16', { ticker: 'NEW', shares: 3 })
+  history = recordBrokerageChange(history, '2026-11-16', { ticker: 'NEW', shares: 1.5 })
+  history = recordBrokerageChange(history, '2026-12-01', { ticker: 'BRK', shares: -1 })
+  history = recordBrokerageChange(history, '2026-12-01', { cash: 40 })
+  history = recordBrokerageChange(history, '2026-12-01', { cash: -15 })
+  history = recordBrokerageChange(history, '2026-12-15', { ticker: 'TMP', shares: 2 })
+  history = recordBrokerageChange(history, '2026-12-15', { ticker: 'TMP', shares: -2 })
+  assert.deepEqual(history, [
+    { date: '2026-11-16', ticker: 'NEW', shares: 4.5 },
+    { date: '2026-12-01', ticker: 'BRK', shares: -1 },
+    { date: '2026-12-01', cash: 25 },
+  ])
+
+  const events = getNetWorthEvents({
+    ...empty,
+    brokerage: { holdings: [{ ticker: 'BRK', shares: 1 }, { ticker: 'NEW', shares: 4.5 }], cash: 125, history },
+  })
+  assert.deepEqual(getDailyNetWorth(events, { BRK: flatLows(10), NEW: flatLows(2) }).map(p => p.netWorth), [
+    120, 120, 129, 144, 144,
   ])
 })
 
