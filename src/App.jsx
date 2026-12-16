@@ -18,8 +18,9 @@ import { Merchants } from './Merchants'
 import { Stocks } from './Stocks'
 import { Retirement } from './Retirement'
 import { Combine } from './Combine'
-import { ChartView } from './ChartView'
+import { ChartView, ChartViewControls } from './ChartView'
 import { CategoryDonut } from './Charts'
+import { getOverviewDateRange, isInOverviewDateRange } from './overviewDateRange'
 import { loadFromServer, onSyncStatus, getSyncStatus } from './dataPersistence'
 import './App.css'
 
@@ -189,6 +190,8 @@ function App() {
   const [sortField,     setSortField]     = useState('date')
   const [sortDir,       setSortDir]       = useState('desc')
   const [groupedView,   setGroupedView]   = useState(false)
+  const [overviewPeriod, setOverviewPeriod] = useState('all')
+  const overviewRange = useMemo(() => getOverviewDateRange(overviewPeriod), [overviewPeriod])
 
   useEffect(() => {
     setLoading(true)
@@ -224,10 +227,23 @@ function App() {
     excluded.has(tx.id) || excludedCats.has(tx.category || NO_CATEGORY)
   ), [excluded, excludedCats])
 
-  // All active transactions (exclusions only, no account/search filter) — used for summary cards
+  // Other tabs retain the full transaction history.
   const allActiveTxs = useMemo(() =>
     transactions.filter(t => !isExcluded(t)),
     [transactions, isExcluded]
+  )
+
+  const overviewTxs = useMemo(() =>
+    transactions.filter(t => isInOverviewDateRange(t.date, overviewRange)),
+    [transactions, overviewRange]
+  )
+  const overviewActiveTxs = useMemo(() =>
+    overviewTxs.filter(t => !isExcluded(t)),
+    [overviewTxs, isExcluded]
+  )
+  const overviewExcludedCount = useMemo(() =>
+    overviewTxs.filter(t => excluded.has(t.id)).length,
+    [overviewTxs, excluded]
   )
 
   // Budget ignores category exclusions — only individual unchecks apply
@@ -238,7 +254,7 @@ function App() {
 
   // Overview: sorted + filtered by account/search
   const sorted = useMemo(() => {
-    return [...transactions].sort((a, b) => {
+    return [...overviewTxs].sort((a, b) => {
       let av = a[sortField], bv = b[sortField]
       if (sortField === 'date')   { av = new Date(av); bv = new Date(bv) }
       if (sortField === 'amount') { av = Number(av);   bv = Number(bv)   }
@@ -246,7 +262,7 @@ function App() {
       if (av > bv) return sortDir === 'asc' ?  1 : -1
       return 0
     })
-  }, [transactions, sortField, sortDir])
+  }, [overviewTxs, sortField, sortDir])
 
   const filtered = useMemo(() => {
     const q = search.toLowerCase()
@@ -313,15 +329,21 @@ function App() {
     return { expKwGroups, expCatGroups, incKwGroups, incCatGroups, totalExp, totalInc }
   }, [filtered, groupedView, isExcluded])
 
-  // Summary always reflects global active (not search-filtered)
-  const earnings = useMemo(() => allActiveTxs.filter(t => t.amount > 0).reduce((s, t) => s + t.amount, 0), [allActiveTxs])
-  const spending = useMemo(() => allActiveTxs.filter(t => t.amount < 0).reduce((s, t) => s + t.amount, 0), [allActiveTxs])
+  // Summary uses the selected period, independently of account/search filters.
+  const earnings = useMemo(() => overviewActiveTxs.filter(t => t.amount > 0).reduce((s, t) => s + t.amount, 0), [overviewActiveTxs])
+  const spending = useMemo(() => overviewActiveTxs.filter(t => t.amount < 0).reduce((s, t) => s + t.amount, 0), [overviewActiveTxs])
   const net = earnings + spending
 
   // Spending analytics — monthly cash flow from transaction history
   const { monthlyStats, avgSpending } = useMemo(() => {
     const flowMap = new Map()
-    for (const t of allActiveTxs) {
+    if (overviewRange) {
+      for (let date = new Date(overviewRange.start); date < overviewRange.end; date.setMonth(date.getMonth() + 1)) {
+        const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
+        flowMap.set(key, { month: key, income: 0, spending: 0 })
+      }
+    }
+    for (const t of overviewActiveTxs) {
       const parts = t.date.split('/')
       const key = parts.length === 3 ? `${parts[2]}-${parts[0].padStart(2,'0')}` : t.date.slice(0,7)
       if (!flowMap.has(key)) flowMap.set(key, { month: key, income: 0, spending: 0 })
@@ -332,10 +354,10 @@ function App() {
     const stats = [...flowMap.values()]
       .sort((a, b) => a.month.localeCompare(b.month))
       .map(m => ({ ...m, net: m.income - m.spending }))
-    const recent = stats.slice(-6)
+    const recent = overviewRange ? stats : stats.slice(-6)
     const avg = recent.length ? recent.reduce((s, m) => s + m.spending, 0) / recent.length : 0
     return { monthlyStats: stats, avgSpending: avg }
-  }, [allActiveTxs])
+  }, [overviewActiveTxs, overviewRange])
 
   const ovIncData = (() => { try { return JSON.parse(localStorage.getItem('finance-income-v1')) ?? {} } catch { return {} } })()
   const ovTaxAmt  = parseFloat((() => { try { return localStorage.getItem('finance-tax-v1') } catch { return '' } })()) || 0
@@ -348,7 +370,7 @@ function App() {
 
   const overviewInsights = useMemo(() => {
     const out = []
-    if (allActiveTxs.length === 0) return out
+    if (overviewActiveTxs.length === 0) return out
     if (net > 0) {
       out.push({ type: 'good', text: `Net positive period — you kept ${fmt(net)} more than you spent.` })
     } else if (net < 0) {
@@ -356,7 +378,7 @@ function App() {
       out.push({ type: 'bad', text: `Spending exceeded earnings by ${fmt(Math.abs(net))} (${pct}% over income) this period.` })
     }
     const catSpend = new Map()
-    for (const t of allActiveTxs) {
+    for (const t of overviewActiveTxs) {
       if (t.amount < 0) {
         const cat = t.category || NO_CATEGORY
         catSpend.set(cat, (catSpend.get(cat) || 0) + Math.abs(t.amount))
@@ -374,7 +396,7 @@ function App() {
       }
     }
     const monthSpend = new Map()
-    for (const t of allActiveTxs) {
+    for (const t of overviewActiveTxs) {
       if (t.amount < 0) {
         const parts = t.date.split('/')
         const mk = parts.length === 3 ? `${parts[2]}-${parts[0].padStart(2, '0')}` : t.date.slice(0, 7)
@@ -393,11 +415,11 @@ function App() {
         out.push({ type: 'good', text: `Spending is ${pct}% lower than the previous month — you saved ${fmt(Math.abs(diff))}.` })
       }
     }
-    if (excluded.size > 0) {
-      out.push({ type: 'info', text: `${excluded.size} transaction${excluded.size !== 1 ? 's are' : ' is'} excluded from totals.`, detail: 'Excluded items do not affect your summary, budget, or net worth calculations.' })
+    if (overviewExcludedCount > 0) {
+      out.push({ type: 'info', text: `${overviewExcludedCount} transaction${overviewExcludedCount !== 1 ? 's are' : ' is'} excluded from totals.`, detail: 'Excluded items do not affect your summary, budget, or net worth calculations.' })
     }
     return out
-  }, [allActiveTxs, net, earnings, spending, excluded])
+  }, [overviewActiveTxs, net, earnings, spending, overviewExcludedCount])
 
   const toggleExcluded = useCallback((id) => {
     setExcluded(prev => {
@@ -487,6 +509,24 @@ function App() {
       <main className="app-content">
       {/* ── Overview tab ─────────────────────────────────── */}
       {tab === 'overview' && <>
+        <div className="overview-period">
+          <ChartViewControls label="Overview period" value={overviewPeriod} onChange={setOverviewPeriod}
+            options={[
+              { value: 'all', label: 'All time' },
+              { value: 'month', label: 'Last month' },
+              { value: 'quarter', label: 'Last 3 months' },
+              { value: 'year', label: 'Last year' },
+            ]} />
+          <span className="overview-period-label" role="status">
+            {overviewRange
+              ? new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric' }).formatRange(
+                overviewRange.start, new Date(overviewRange.end.getFullYear(), overviewRange.end.getMonth(), 0))
+              : 'All recorded transactions'}
+          </span>
+          {overviewTxs.length === 0 && !loading && !error && (
+            <span className="overview-period-empty">No transactions in this period.</span>
+          )}
+        </div>
         <div className="summary-cards">
           <Card className="card earnings"><CardHeader><CardTitle className="card-label">Earnings</CardTitle></CardHeader><CardContent className="card-amount">+{fmt(earnings)}</CardContent></Card>
           <Card className="card spending"><CardHeader><CardTitle className="card-label">Spending</CardTitle></CardHeader><CardContent className="card-amount">-{fmt(Math.abs(spending))}</CardContent></Card>
@@ -599,7 +639,7 @@ function App() {
                 </div>
               )}
             </div>
-            <CategoryDonut activeTxs={allActiveTxs} />
+            <CategoryDonut activeTxs={overviewActiveTxs} />
           </div>
         )}
 
@@ -612,7 +652,7 @@ function App() {
           <>
             <div className="tx-count">
               Showing {filtered.length} transaction{filtered.length !== 1 ? 's' : ''}
-              {excluded.size     > 0 && <span className="excluded-badge">{excluded.size} individually excluded</span>}
+              {overviewExcludedCount > 0 && <span className="excluded-badge">{overviewExcludedCount} individually excluded</span>}
               {excludedCats.size > 0 && <span className="excluded-badge">{excludedCats.size} categor{excludedCats.size !== 1 ? 'ies' : 'y'} excluded</span>}
             </div>
             <div className="tx-table-wrap">

@@ -1,8 +1,9 @@
 import { useState, useMemo, useEffect } from 'react'
 import {
-  XAxis, YAxis, Tooltip, Legend,
+  XAxis, YAxis, Tooltip, Legend, ReferenceLine,
 } from 'recharts'
 import { ChartView } from './ChartView'
+import { DAILY_CHANGE_SESSIONS, getDailyNetWorthChanges, getStockPositions } from './retirementNetWorth'
 
 const STORAGE_KEY = 'finance-retirement-v1'
 
@@ -10,7 +11,9 @@ const KNOWN_LIMITS = {
   2023: { hsaInd: 3850,  hsaFam: 7750,  k401: 22500, catchUp: 7500 },
   2024: { hsaInd: 4150,  hsaFam: 8300,  k401: 23000, catchUp: 7500 },
   2025: { hsaInd: 4300,  hsaFam: 8550,  k401: 23500, catchUp: 7500 },
+  2026: { hsaInd: 4400,  hsaFam: 8750,  k401: 24500, catchUp: 8000 },
 }
+const LATEST_LIMIT_YEAR = Math.max(...Object.keys(KNOWN_LIMITS).map(Number))
 
 function load() {
   try {
@@ -77,6 +80,66 @@ function fmtDate(iso) {
 }
 function todayISO() { return new Date().toISOString().slice(0, 10) }
 function getYear(e) { return parseInt(e.date.slice(0, 4), 10) }
+
+function DailyNetWorthChart({ positions, fixedBalance }) {
+  const tickerKey = JSON.stringify([...positions.keys()].sort())
+  const [history, setHistory] = useState(null)
+
+  useEffect(() => {
+    const tickers = JSON.parse(tickerKey)
+    if (!tickers.length) return
+    const controller = new AbortController()
+    Promise.all(tickers.map(async ticker => {
+      const response = await fetch(`/api/stock-history/${encodeURIComponent(ticker)}`, { signal: controller.signal })
+      const data = await response.json()
+      if (!response.ok || !Array.isArray(data.dailyLows)) {
+        throw new Error(data.error || `No daily lows returned for ${ticker}`)
+      }
+      return [ticker, data.dailyLows]
+    })).then(results => {
+      if (!controller.signal.aborted) setHistory({ tickerKey, lows: Object.fromEntries(results) })
+    }).catch(error => {
+      if (!controller.signal.aborted) setHistory({ tickerKey, error: error.message })
+    })
+    return () => controller.abort()
+  }, [tickerKey])
+
+  const current = history?.tickerKey === tickerKey ? history : null
+  const data = current?.lows ? getDailyNetWorthChanges(positions, current.lows, fixedBalance) : []
+  const hasChanges = data.some(point => point.change !== null)
+
+  return (
+    <section className="rt-nw-history" aria-labelledby="rt-daily-change">
+      <h2 id="rt-daily-change" className="rt-projection-title">Daily Net Worth Change</h2>
+      <p className="rt-projection-sub">
+        Up to {DAILY_CHANGE_SESSIONS} trading sessions. Compares each session&apos;s ESPP and brokerage stock lows
+        with the prior session&apos;s lows, using today&apos;s shares and other balances. Stocks may hit their lows at different times.
+      </p>
+      {!positions.size ? <p className="rt-projection-sub">Add ESPP or brokerage shares to see daily changes.</p>
+        : !current ? <p className="rt-projection-sub" role="status">Loading daily stock lows…</p>
+        : current.error ? <p className="rt-projection-sub" role="alert">Could not load daily stock lows: {current.error}</p>
+        : !hasChanges ? <p className="rt-projection-sub">Daily changes need two consecutive sessions with lows for every holding.</p>
+        : <>
+          {data.some(point => point.change === null) && (
+            <p className="rt-projection-sub">Gaps indicate missing lows for one or more holdings in that or the prior session.</p>
+          )}
+          <ChartView label="Daily net worth change" data={data} defaultView="bar"
+            series={[{ dataKey: 'change', name: 'Daily change', color: '#818cf8', type: 'linear' }]}>
+            <XAxis dataKey="date" tick={{ fontSize: 11 }} tickLine={false} axisLine={false}
+              tickFormatter={date => date.slice(5)} interval="preserveStartEnd" />
+            <YAxis width={76} tick={{ fontSize: 11 }} tickLine={false} axisLine={false}
+              tickFormatter={fmtCur} />
+            <ReferenceLine y={0} stroke="var(--border)" />
+            <Tooltip formatter={value => [fmtCur(value), 'Daily change']}
+              labelFormatter={(date, payload) => {
+                const netWorth = payload[0]?.payload?.netWorth
+                return netWorth == null ? fmtDate(date) : `${fmtDate(date)} · Est. net worth: ${fmtCur(netWorth)}`
+              }} />
+          </ChartView>
+        </>}
+    </section>
+  )
+}
 
 // ── Limit bar ──────────────────────────────────────────────────────────────────
 function LimitBar({ value, limit, label }) {
@@ -178,13 +241,14 @@ export function Retirement() {
   }, [yearEntries])
 
   const limits = useMemo(() => {
-    const known = KNOWN_LIMITS[year] ?? KNOWN_LIMITS[2025]
+    const known = KNOWN_LIMITS[year] ?? KNOWN_LIMITS[LATEST_LIMIT_YEAR]
     return {
       hsa:          settings.hsaLimit  ?? (settings.hsaType === 'family' ? known.hsaFam : known.hsaInd),
       hsaEmployee:  settings.hsaEmployeeLimit,
       hsaEmployer:  settings.hsaEmployerAnnual,
       k401:         settings.k401Limit ?? (known.k401 + (settings.catchUp ? known.catchUp : 0)),
       knownYear:    year in KNOWN_LIMITS,
+      catchUp:      known.catchUp,
     }
   }, [year, settings])
 
@@ -495,7 +559,9 @@ export function Retirement() {
   // Pre-defined vest dates for quick-select (user's MSFT schedule)
   const rsuQuickDates = ['2026-12-15', '2027-12-15', '2028-12-15', '2029-12-15']
 
-  const totalNetWorth = hysaBalance + allTimeTotals.hsa + allTimeTotals.k401 + esppNetWorth + brkTotal
+  const fixedNetWorth = hysaBalance + allTimeTotals.hsa + allTimeTotals.k401 + esppDerived.currentQTotal + brkCash
+  const totalNetWorth = fixedNetWorth + (esppValue ?? 0) + brkInvestedTotal
+  const netWorthPositions = getStockPositions(brokerage.holdings, espp.ticker, esppDerived.totalShares)
   const annualProjectedContributions = projection.hsaAnnual + projection.k401Annual + projection.esppAnnual + projection.brokerageAnnual + projection.hysaAnnual
   const projectedContributionNetWorth = totalNetWorth + annualProjectedContributions * projection.years
 
@@ -585,6 +651,7 @@ export function Retirement() {
             </div>
           </div>
         </div>
+        <DailyNetWorthChart positions={netWorthPositions} fixedBalance={fixedNetWorth} />
         <div className="rt-projection">
           <div className="rt-projection-header">
             <div>
@@ -668,7 +735,7 @@ export function Retirement() {
                 <label className="rt-settings-lbl">401k Catch-up (age 50+)</label>
                 <div className="rt-toggle-group">
                   <button className={`rt-toggle-btn${!settings.catchUp ? ' active' : ''}`} onClick={() => updateSettings({ catchUp: false, k401Limit: null })}>No</button>
-                  <button className={`rt-toggle-btn${settings.catchUp ? ' active' : ''}`} onClick={() => updateSettings({ catchUp: true, k401Limit: null })}>Yes (+$7,500)</button>
+                  <button className={`rt-toggle-btn${settings.catchUp ? ' active' : ''}`} onClick={() => updateSettings({ catchUp: true, k401Limit: null })}>Yes (+{fmtCur(limits.catchUp)})</button>
                 </div>
               </div>
               <div className="rt-settings-field">

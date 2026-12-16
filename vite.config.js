@@ -2,6 +2,7 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import fs from 'fs'
 import path from 'path'
+import { DAILY_CHANGE_SESSIONS } from './src/retirementNetWorth.js'
 
 function parseLine(line) {
   const result = []
@@ -274,7 +275,7 @@ async function getYahooCrumb() {
   console.log('[stock-api] refreshed Yahoo Finance crumb')
 }
 
-// ─── Daily history (day-of-week analysis) ─────────────────
+// ─── Daily history ─────────────────────────────────────────
 const dailyCache = new Map()
 
 async function fetchDailyHistory(ticker) {
@@ -319,9 +320,23 @@ async function fetchDailyHistory(ticker) {
     return { name, count: returns.length, greenPct: (pos / returns.length) * 100, avgReturn: avg * 100 }
   }
 
+  const exchangeDate = new Intl.DateTimeFormat('sv-SE', {
+    timeZone: result.meta?.exchangeTimezoneName ?? 'UTC',
+    year: 'numeric', month: '2-digit', day: '2-digit',
+  })
+  const start = Math.max(0, timestamps.length - DAILY_CHANGE_SESSIONS - 1)
+  const dailyLows = timestamps.slice(start).map((ts, i) => {
+    const low = q.low?.[start + i]
+    return {
+      date: exchangeDate.format(ts * 1000),
+      low: Number.isFinite(low) && low > 0 ? low : null,
+    }
+  })
+
   const data = {
     dowStats:   [1,2,3,4,5].map(i => stats(dowBuckets[i],   DOW[i])),
     monthStats: Array.from({ length: 12 }, (_, m) => stats(monthBuckets[m], MON[m])),
+    dailyLows,
   }
   dailyCache.set(ticker, { data, ts: Date.now() })
   return data
